@@ -1,0 +1,38 @@
+[project]
+name = "sts2-rl"
+version = "0.1.0"
+description = "Reinforcement learning agent that auto-climbs Slay the Spire 2 via the STS2MCP mod"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "IpinZhu" }]
+dependencies = [
+    "requests>=2.31",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+# LLM 决策器已改为纯 HTTP 脚本（requests），无需 anthropic/openai SDK。
+# 第三方端点用环境变量配置：STS2_LLM_BASE_URL / STS2_LLM_API_KEY / STS2_LLM_MODEL
+# 训练阶段再加，按 AMD/Windows 后端二选一
+# directml = ["torch-directml"]
+# rocm = ["torch"]
+dev = ["pytest>=8.0"]
+train = ["torch>=2.0"]
+
+[project.scripts]
+sts2-smoke = "sts2_rl.cli:smoke"
+sts2-state = "sts2_rl.cli:state"
+sts2-play = "sts2_rl.cli:play"
+sts2-record = "sts2_rl.cli:record"
+sts2-train = "sts2_rl.cli:train"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["sts2_rl"]
+
+[tool.uv]
+package = true
