@@ -26,12 +26,13 @@ slaythespire/
 │   ├── llm_provider.py         # 纯 HTTP provider（claude/openai），读 reasoning_content
 │   ├── collector.py            # JSONL 采集：(状态,合法动作,选中,奖励,终局,思考)
 │   ├── agent.py               # LLM 主循环：启发式开局、LLM 决策、回退、mod_error 终态
+│   ├── bc_agent.py             # BC 推理 agent：加载 bc_best.pt，模型 forward 取 argmax 替代 LLM
 │   ├── recorder.py            # 人类采集模式：轮询状态变化，反推动作，记录数据
 │   ├── bc/                    # 行为克隆训练（阶段 4）
 │   │   ├── data.py            # 加载 jsonl → (state_text, action_texts[], chosen_index)
 │   │   ├── model.py           # 共享 Transformer 编码 (state,action) pair 打分
 │   │   └── train.py           # 训练循环：legal-action mask、AdamW+cosine、checkpoint
-│   └── cli.py                 # 命令行入口（sts2-smoke / sts2-state / sts2-play / sts2-record / sts2-train）
+│   └── cli.py                 # 命令行入口（sts2-smoke / sts2-state / sts2-play / sts2-record / sts2-train / sts2-bc-play）
 ├── scripts/
 │   ├── smoke_test.py          # 冒烟测试（薄封装）
 │   └── play_run.py            # 对局运行（薄封装）
@@ -210,6 +211,7 @@ uv run sts2-train --hidden-dim 256 --n-layers 4    # 更大模型（7900 XT 够�
 - **collate_fn 截断**：`max_actions=20`，超过 20 个动作的状态被截断；若选中动作被截到范围外，该样本跳过。
 - **设备回退**：GPU 初始化失败时自动回退 CPU（打印警告），不会卡死。
 - **模型小**：默认 ~1M 参数，7900 XT 跑这个秒杀；真正瓶颈是数据量不是算力。
+- **torch 不在 pyproject 依赖图里**：ROCm Windows torch 是手动 `uv pip install --no-deps` 装的（见上方安装序列），不在 `[project.optional-dependencies]` 声明。一旦声明，`uv sync` 会把手动装的 ROCm torch 当多余包删掉（torch 目录变空壳、dist-info 没了 → import torch 报错）。副作用：换机器/重建 .venv 后必须手动重跑安装序列恢复 torch，`uv sync` 不会帮你装 torch。
 
 ### 真正训练流程（提升效果）
 
@@ -219,8 +221,27 @@ mod 已修好、训练管线已验证，现在重点是提升 BC 效果：
 2. **清掉卡死局**：`data/runs/` 里 `terminal_state=no_progress:crystal_sphere` 的局数据质量差，挪走或删。
 3. **采更优质数据**：换更强 LLM（如 claude-sonnet）多跑几十局；或 `uv run sts2-record` 自己玩采人类数据。
 4. **修 crystal_sphere 处理**：agent 在水晶球事件（98 个 legal action）卡死，需修 toggle 流程。
-5. **评估**：用 `bc_best.pt` 在真游戏跑局看胜率（推理脚本待写）。
+5. **评估**：用 `bc_best.pt` 在真游戏跑局看胜率——推理 agent 已就绪（见下方"BC 推理 agent"章节）。
+
+## BC 推理 agent（阶段 4 续）
+
+用训练好的 `bc_best.pt` 自动玩，**不调 LLM、不消耗 token**。代码在 `sts2_rl/bc_agent.py`，入口 `uv run sts2-bc-play`。加载 checkpoint（含 tokenizer + 模型权重），每步对每个合法动作打分取 argmax（或按温度采样），复用 LLM agent 的主循环（settle / mod_error / fallback / 循环检测）。
+
+```bash
+uv run sts2-bc-play --character ironclad            # 默认 argmax + 采数据
+uv run sts2-bc-play --no-collect --debug-settle     # 只玩不采数据 + 调试卡死
+uv run sts2-bc-play --temperature 0.5               # argmax 卡循环时改采样探索
+uv run sts2-bc-play --device cpu                    # 强制 CPU（默认 auto 选 cuda）
+```
+
+默认采到 `data/runs/*_bc.jsonl`（provider=bc），可用 `--no-collect` 关掉。启动时打印加载诊断（模型路径 / 设备 / 参数量 / 词表 / best val_acc / 温度），加载失败立即报错不浪费开局。每步打印 `[N] state_type -> 动作 (bc:model)` 和 `模型: top3候选=概率`，能看到模型是自信（top-1 概率高）还是犹豫（几个动作概率接近）。
+
+### 加载注意
+
+- **vocab_size 以权重为准**：训练时 `TextTokenizer` 动态扩张（遇新字符加 id），导致保存时 `config.vocab_size` 偏大、与 `model_state` 里 `token_emb.weight` 的实际行数不一致。加载时用权重的实际形状重建模型，不读 config 的 vocab_size——否则 `load_state_dict` 报 `size mismatch`。
+- **argmax 易卡循环**：`--temperature 0`（默认）是确定性的，连续选同一动作会导致 no_progress 停。遇到就加 `--temperature 0.5` 采样探索。
+- **效果上限受数据质量限制**：BC 学的是模仿 LLM 老师，老师本身胜率低 → BC 是弱策略 baseline。实战主要验证管线通不通、模型有没有学到东西，不是指望爬多高。想提升效果，首选采更优质数据（更强 LLM 或人类数据），其次调大模型。
 
 ## 当前状态
 
-阶段 1（环境客户端）+ 阶段 3（LLM-agent 基线 + 数据采集）+ 阶段 4（BC 训练管线）的代码已全部写好。torch+ROCm 7.2.1 已在 Windows 装通（AMD 7900 XT），训练已在 GPU 上跑通（每 epoch ~8.5s，显存 5G/20G）。mod 已修好（PR #116 fork），LLM agent 已能自动玩完整局并采到真实对局数据，BC val_acc≈0.60。当前重点是提升 BC 效果：调大模型、清掉卡死局、采更优质数据。
+阶段 1（环境客户端）+ 阶段 3（LLM-agent 基线 + 数据采集）+ 阶段 4（BC 训练管线 + 推理 agent）的代码已全部写好。torch+ROCm 7.2.1 已在 Windows 装通（AMD 7900 XT），训练已在 GPU 上跑通（每 epoch ~8.5s，显存 5G/20G），BC val_acc≈0.60。mod 已修好（PR #116 fork），LLM agent 已能自动玩完整局并采到真实对局数据。**BC 推理 agent 已就绪并实战验证**（`uv run sts2-bc-play`，196 步完整对局跑通、数据采集正常，终局虽败但管线端到端打通）。当前重点是提升 BC 效果：调大模型、清掉卡死局、采更优质数据；之后进入阶段 5（RL 微调，大概率要自建 Python 快速模拟器，真游戏 RL 吞吐不够）。
