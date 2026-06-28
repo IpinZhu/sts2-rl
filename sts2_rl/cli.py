@@ -180,3 +180,44 @@ def train() -> None:
     )
     print("== train summary ==")
     print(json.dumps({k: v for k, v in summary.items() if k != "history"}, ensure_ascii=False, indent=2))
+
+
+
+def bc_play() -> None:
+    """BC 推理 agent：用训练好的模型自动玩一整局（不调 LLM，不消耗 token）。"""
+    parser = argparse.ArgumentParser(prog="sts2-bc-play", description="BC 模型自动爬塔")
+    parser.add_argument("--model", default="data/models/bc_best.pt", help="模型路径")
+    parser.add_argument("--character", default="ironclad", help="开局角色")
+    parser.add_argument("--seed", default=None, help="开局 seed（可选）")
+    parser.add_argument("--max-steps", type=int, default=3000, help="单局最大步数")
+    parser.add_argument("--no-collect", action="store_true", help="不采集数据")
+    parser.add_argument("--out-dir", default="data/runs", help="数据输出目录")
+    parser.add_argument("--step-pause", type=float, default=0.1, help="发动作后初始等待秒数")
+    parser.add_argument("--settle-timeout", type=float, default=8.0,
+                        help="每步等状态稳定的上限秒数（转场慢就调大）")
+    parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"],
+                        help="推理设备（auto 自动选 cuda）")
+    parser.add_argument("--temperature", type=float, default=0.0,
+                        help="采样温度（0=argmax 确定性；>0 按温度采样避免卡循环，建议 0.5-1.0）")
+    parser.add_argument("--debug-settle", action="store_true",
+                        help="调试：settle 超时时打印读到的状态序列")
+    args = parser.parse_args()
+
+    if args.temperature < 0:
+        parser.error("--temperature 必须 >= 0")
+
+    from .bc_agent import BCAgent
+    from .collector import RunCollector
+
+    env = StS2Env(step_pause=args.step_pause, settle_timeout=args.settle_timeout)
+    env.verbose_settle = args.debug_settle
+    collector = None if args.no_collect else RunCollector(
+        out_dir=args.out_dir, provider="bc", seed=args.seed)
+    agent = BCAgent(
+        env=env, model_path=args.model, collector=collector,
+        max_steps=args.max_steps, character=args.character, seed=args.seed,
+        device=args.device, temperature=args.temperature,
+    )
+    summary = agent.run()
+    print("== run summary ==")
+    print(json.dumps(summary, ensure_ascii=False, indent=2))

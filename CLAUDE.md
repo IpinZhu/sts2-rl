@@ -58,9 +58,11 @@ agent 已经很健壮了，解决了一路踩到的状态同步坑：
 
 - [x] **mod v0.107.1 兼容已解决**（PR #116 fork 构建后能正常跑完整局，LLM agent 已采到真实数据）。
 - [x] torch+ROCm 7.2.1 装通（Windows 原生，不走 WSL/DirectML）。见"训练（BC）"章节。
+- [x] torch 从 pyproject 依赖图摘出（删 `train` extra），改由 `uv pip install --no-deps` 手动维护，避免 `uv sync` 误删手动装的 ROCm torch。
 - [x] BC 训练管线代码就绪 + GPU 验证通过（`uv run sts2-train`，val_acc≈0.60）。
 - [ ] **提升 BC 效果**：①调大模型（hidden_dim=256/n_layers=4+）；②清掉 crystal_sphere 卡死局；
        ③用更强 LLM 或 `sts2-record` 人类数据采更多更优质对局；④修 agent 的 crystal_sphere 处理。
+- [x] BC 推理 agent 就绪（`uv run sts2-bc-play`，加载/argmax/采集全通，待真实对局验证效果）。
 - [ ] 阶段 5：RL 微调。大概率要自建 Python 快速模拟器（真游戏 RL 吞吐不够）。
 
 ## mod 修复进展（今天最后在做的事）
@@ -103,6 +105,16 @@ uv run sts2-play --character ironclad --max-tokens 4096 --debug-settle
 # --no-collect          只玩不采数据
 # --max-steps 2000      限步
 ```
+
+BC 模型自动玩（用训练好的 `data/models/bc_best.pt`，不调 LLM 不消耗 token）：
+```powershell
+uv run sts2-bc-play --character ironclad
+uv run sts2-bc-play --no-collect --debug-settle    # 只玩不采数据 + 调试卡死
+uv run sts2-bc-play --temperature 0.5              # argmax 卡循环时改采样探索
+```
+默认采到 `data/runs/*_bc.jsonl`（provider=bc）。启动时打印加载诊断（参数量/词表/val_acc/设备），
+加载失败立即报错不浪费开局。若 `uv run sts2-bc-play` 报 command not found，先 `uv sync`。
+`--temperature 0`（默认）= argmax 确定性，易卡循环；`>0` 按温度采样探索。
 
 构建 mod：
 ```powershell
@@ -175,6 +187,10 @@ uv run sts2-train --hidden-dim 256 --n-layers 4    # 更大模型（7900 XT 够�
 5. **设备回退**：`train.py` 启动时跑 `torch.tensor([1.0], device="cuda")` 试 GPU，
    失败自动回退 CPU（打印警告）。
 6. **模型小**：默认 ~1M 参数，7900 XT 跑这个秒杀；真正瓶颈是数据量不是算力。
+7. **torch 不在 pyproject 依赖图里**：ROCm Windows torch 是手动 `uv pip install --no-deps` 装的
+   （见上方安装序列），不在 `[project.optional-dependencies]` 声明。原因：一旦声明，`uv sync` 会
+   把手动装的 ROCm torch 当多余包删掉（torch 目录变空壳、dist-info 没了 → import torch 报错）。
+   副作用：换机器/重建 .venv 后必须手动重跑安装序列恢复 torch；`uv sync` 不会帮你装 torch。
 
 ## 代码结构
 
@@ -187,6 +203,7 @@ sts2_rl/
   llm_provider.py  纯 HTTP provider（claude/openai），读 reasoning_content，自诊断
   collector.py     JSONL 采集：(状态,合法动作,选中,奖励,终局,思考) → data/runs/
   agent.py         主循环：启发式开局、LLM 决策、回退、循环检测、mod_error 终态
+  bc_agent.py      BC 推理 agent：加载 bc_best.pt，模型 forward 取 argmax 替代 LLM，复用主循环
   cli.py           sts2-smoke / sts2-state / sts2-play / sts2-record / sts2-train 入口
   bc/              行为克隆训练（阶段 4）
     data.py        加载 data/runs/*.jsonl → (state_text, action_texts[], chosen_index)

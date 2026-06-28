@@ -14,11 +14,10 @@ dependencies = [
 [project.optional-dependencies]
 # LLM 决策器已改为纯 HTTP 脚本（requests），无需 anthropic/openai SDK。
 # 第三方端点用环境变量配置：STS2_LLM_BASE_URL / STS2_LLM_API_KEY / STS2_LLM_MODEL
-# 训练阶段再加，按 AMD/Windows 后端二选一
-# directml = ["torch-directml"]
-# rocm = ["torch"]
+# torch 不在这里声明：ROCm Windows 版必须从 AMD repo 用 `uv pip install --no-deps` 装到 .venv
+# （见 CLAUDE.md "训练（BC）"章节的安装序列）。一旦声明在依赖图里，`uv sync` 会把手动装的
+# ROCm torch 当多余包删掉——所以 torch 不进 uv 管理的依赖图，由手动 `uv pip install` 维护。
 dev = ["pytest>=8.0"]
-train = ["torch>=2.0"]
 
 [project.scripts]
 sts2-smoke = "sts2_rl.cli:smoke"
@@ -26,6 +25,7 @@ sts2-state = "sts2_rl.cli:state"
 sts2-play = "sts2_rl.cli:play"
 sts2-record = "sts2_rl.cli:record"
 sts2-train = "sts2_rl.cli:train"
+sts2-bc-play = "sts2_rl.cli:bc_play"
 
 [build-system]
 requires = ["hatchling"]
