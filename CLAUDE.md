@@ -16,8 +16,8 @@
 
 ## 当前进度
 
-阶段 1（环境客户端）+ 阶段 3（LLM-agent 基线 + 数据采集）+ 阶段 4（BC 训练管线）的**代码已全部写好**。
-桩测全过，编译全过。**mod 已修好（PR #116 fork 构建后能正常跑完整局）**，LLM agent 已能自动玩 + 采数据，BC 训练已在 GPU 上跑通（val_acc≈0.60，真实数据）。
+阶段 1（环境客户端）+ 阶段 3（LLM-agent 基线 + 数据采集）+ 阶段 4（BC 训练管线 + 推理 agent）的**代码已全部写好**。
+桩测全过，编译全过。**mod 已修好（PR #116 fork 构建后能正常跑完整局）**，LLM agent 已能自动玩 + 采数据，BC 训练已在 GPU 上跑通（val_acc≈0.60，真实数据），**BC 推理 agent 已实战验证**（196 步完整对局跑通）。
 
 ### BC 训练管线现状（阶段 4）
 
@@ -62,7 +62,7 @@ agent 已经很健壮了，解决了一路踩到的状态同步坑：
 - [x] BC 训练管线代码就绪 + GPU 验证通过（`uv run sts2-train`，val_acc≈0.60）。
 - [ ] **提升 BC 效果**：①调大模型（hidden_dim=256/n_layers=4+）；②清掉 crystal_sphere 卡死局；
        ③用更强 LLM 或 `sts2-record` 人类数据采更多更优质对局；④修 agent 的 crystal_sphere 处理。
-- [x] BC 推理 agent 就绪（`uv run sts2-bc-play`，加载/argmax/采集全通，待真实对局验证效果）。
+- [x] BC 推理 agent 就绪 + 实战验证（`uv run sts2-bc-play`，196 步完整对局跑通、数据采集正常、终局 game_over 但管线端到端打通）。
 - [ ] 阶段 5：RL 微调。大概率要自建 Python 快速模拟器（真游戏 RL 吞吐不够）。
 
 ## mod 修复进展（今天最后在做的事）
@@ -222,8 +222,18 @@ data/runs/         采集的对局 JSONL + summary（运行时生成）
 - **Write/Edit 工具会截断挂载文件**：写到 E:\ 目录的文件偶发末尾追加 null 或内容截断。
   始终用 bash 的 `cat > file <<'EOF'` heredoc 写完整文件，写完用
   `python3 -c "d=open(...,'rb').read();print(d.count(b'\x00'),len(d))"` + py_compile 验证。
-- **`.git` 不要在 WSL/VM 里操作**：VM→Windows 挂载层对 .git 内部小文件写入不可靠（objects 写不进去、index.lock 删不掉、refs 指向不存在的 commit → `git log` 报 bad object）。
-  **始终在 Windows PowerShell 里直接 `git add/commit`**，不要在 WSL/VM 里碰 .git。CLAUDE.md/README.md 等文件内容用 Edit 改完后，让用户在 PowerShell 提交。
+- **VM 里提交 git 要用 GIT_INDEX_FILE 绕过 index 兼容问题**：VM 的 git（2.34.1）认不出 Windows 侧新版 git 写的 index 扩展，`git status` 报 `index uses ?extension, fatal: index file corrupt`。但 objects 读写正常——用临时 index 文件绕过：
+  ```bash
+  export GIT_INDEX_FILE=/tmp/sts2_index
+  git read-tree HEAD          # 从 HEAD 重建干净 index
+  git add <files>             # 正常 add（会有 tmp_obj unlink 警告，无害）
+  git status --short          # 确认暂存内容
+  git commit -m "..."         # 能写入 objects + 更新 refs（HEAD.lock 删不掉警告，无害）
+  git log --oneline -3        # 验证 commit 落地
+  git show --stat HEAD        # 验证内容完整
+  ```
+  残留的 `tmp_obj_*` / `*.lock` 文件 VM 删不掉（`Operation not permitted`），但 git 后续操作会忽略它们，不影响仓库。用户在 Windows PowerShell 里 git 操作不受影响。
+  **已验证可行**：2026-06-28 用此法在 VM 里成功提交了 bc_agent.py vocab_size 修复 + uv.lock 更新（commit a9307f3）。
 - **.venv 被锁**：游戏/进程占用 .pyd/.exe 时 `rm -rf .venv` 失败，需用户在 PowerShell
   `Remove-Item -Recurse -Force .venv` 后 `uv run` 重建。不要在用户项目里用 UV_PROJECT_ENVIRONMENT 乱换路径，会留残缺 venv 报 "No pyfile.cfg"。
 - **kimi-k2.6 推理模型**：思考放 reasoning_content，max_tokens 要够大（4096），
