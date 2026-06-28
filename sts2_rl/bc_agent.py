@@ -80,8 +80,16 @@ class BCAgent:
 
         # 重建模型
         cfg = ckpt["config"]
+        # token_emb.weight 的实际行数才是真正的 vocab_size——以权重形状为准。
+        # 训练时 TextTokenizer 会动态扩张（encode_pair 遇新字符就加 id），导致保存时
+        # config.vocab_size 偏大、与 model_state 里 token_emb 的实际行数不一致。
+        # 用权重实际形状重建模型，保证 load_state_dict 严格匹配。
+        real_vocab = ckpt["model_state"]["token_emb.weight"].shape[0]
+        if real_vocab != cfg["vocab_size"]:
+            self._log(f"[警告] config.vocab_size={cfg['vocab_size']} 与权重 token_emb 行数 "
+                      f"{real_vocab} 不一致，以权重为准（训练时 tokenizer 动态扩张所致，无害）。")
         self.model = BCModel(
-            vocab_size=cfg["vocab_size"],
+            vocab_size=real_vocab,
             hidden_dim=cfg["hidden_dim"],
             n_layers=cfg["n_layers"],
             n_heads=cfg["n_heads"],
