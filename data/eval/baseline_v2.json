@@ -1,0 +1,93 @@
+{
+  "model": "data/models/bc_best.pt",
+  "n_games": 10,
+  "temperature": 0.0,
+  "character": "ironclad",
+  "timestamp": "2026-06-28T19:09:14.159557",
+  "summary": {
+    "wins": 0,
+    "losses": 6,
+    "unknown": 4,
+    "win_rate": 0.0,
+    "avg_steps": 109.9,
+    "avg_last_reward": -61.160000000000004,
+    "terminal_dist": {
+      "game_over": 6,
+      "unknown": 2,
+      "event": 1,
+      "no_progress:map": 1
+    }
+  },
+  "games": [
+    {
+      "steps": 228,
+      "terminal": "game_over",
+      "victory": false,
+      "last_reward": -92.0,
+      "elapsed_sec": 213.6
+    },
+    {
+      "steps": 201,
+      "terminal": "game_over",
+      "victory": false,
+      "last_reward": -100.2,
+      "elapsed_sec": 187.7
+    },
+    {
+      "steps": 114,
+      "terminal": "game_over",
+      "victory": false,
+      "last_reward": -100.4,
+      "elapsed_sec": 112.4
+    },
+    {
+      "steps": 0,
+      "terminal": "event",
+      "victory": null,
+      "last_reward": 0.0,
+      "elapsed_sec": 11.4
+    },
+    {
+      "steps": 199,
+      "terminal": "game_over",
+      "victory": false,
+      "last_reward": -98.2,
+      "elapsed_sec": 190.4
+    },
+    {
+      "steps": 113,
+      "terminal": "game_over",
+      "victory": false,
+      "last_reward": -101.4,
+      "elapsed_sec": 110.7
+    },
+    {
+      "steps": 90,
+      "terminal": "game_over",
+      "victory": false,
+      "last_reward": -119.4,
+      "elapsed_sec": 90.4
+    },
+    {
+      "steps": 154,
+      "terminal": "no_progress:map",
+      "victory": null,
+      "last_reward": 0.0,
+      "elapsed_sec": 164.0
+    },
+    {
+      "steps": 0,
+      "terminal": "unknown",
+      "victory": null,
+      "last_reward": 0.0,
+      "elapsed_sec": 12.1
+    },
+    {
+      "steps": 0,
+      "terminal": "unknown",
+      "victory": null,
+      "last_reward": 0.0,
+      "elapsed_sec": 12.0
+    }
+  ]
+}

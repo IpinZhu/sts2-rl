@@ -85,6 +85,18 @@ class StS2Agent:
         victory = None
         last_reward = 0.0
         while step < self.max_steps:
+            # 决策前重读一次最新 state。env._obs() 返回 self._state 引用，settle 期间
+            # self._state 被整体替换，但循环顶部 state 变量仍指向上一次 obs 的旧 dict。
+            # 对大多数状态无影响（state 字段不变），但 crystal_sphere 进入瞬间存在
+            # 过渡帧（tool=None / can_proceed=True / clickable_cells=[]），derive 出来
+            # 只有 set_tool 3 个动作，LLM 选了无效的 set_tool 就卡死 no_progress。
+            # 重读保证 derive 和 LLM prompt 用同一份最新 state。失败走 mod_error 路径。
+            try:
+                state = env.get_state()
+            except Exception as e:  # noqa: BLE001
+                self._log(f"[停止] 决策前重读状态失败（mod 可能崩溃）: {e}")
+                terminal = "mod_error"
+                break
             st = state.get("state_type")
             terminal = st
             if st == "game_over":

@@ -495,64 +495,141 @@ class StS2Env:
         return self._state
 
     def start_singleplayer(self, character: str = "ironclad", seed: str | None = None) -> dict:
+        """从主菜单开始单机局，一路导航到进入游戏。
+
+        StS2 v0.107 菜单流：main → singleplayer → [standard/custom/daily]
+        → character_select → 选角 → [embark 确认] → 进游戏。
+
+        关键：每步 menu_select 后必须 settle 等待状态稳定（菜单转场有动画），
+        否则读到过渡态会误判 menu_screen，导致导航走偏。原实现每步只 get_state()
+        一次不 settle，选角后还有 embark 屏没处理，主循环就接管决策，BC 模型
+        在 menu 屏乱选（如选 DEFECT）就崩。
+
+        导航用启发式：standard 模式、指定角色、遇到 embark 就确认，直到
+        state_type 离开 menu 或超过最大步数（防菜单结构变化死循环）。
+        """
         self.get_state()
-        st = self._state.get("state_type")
-        if st not in ("menu",):
+        if self._state.get("state_type") != "menu":
             return self._state
-        ms = self._state.get("menu_screen", "main")
-        if ms == "main":
-            self.client.menu_select("singleplayer")
-            self.get_state()
-        if self._state.get("menu_screen") in ("singleplayer", None):
-            self.client.menu_select("standard")
-            self.get_state()
-        if self._state.get("menu_screen") == "character_select":
-            opts = self._state.get("options", [])
-            chars = self._state.get("characters", []) or []
-            # StS2 v0.107: options.name is English ID (IRONCLAD),
-            # characters[].name is Chinese name. User can pass either.
-            char_aliases = {
-                "ironclad": "铁甲战士",
-                "silent": "静默猎手",
-                "regent": "储君",
-                "necrobinder": "亡灵契约师",
-                "defect": "故障机器人",
-                "random": "随机",
-                "random_character": "随机",
-            }
-            target = character.lower()
-            chosen = None
-            # 1. Match options name (English ID, e.g. IRONCLAD)
+
+        char_aliases = {
+            "ironclad": "铁甲战士",
+            "silent": "静默猎手",
+            "regent": "储君",
+            "necrobinder": "亡灵契约师",
+            "defect": "故障机器人",
+            "random": "随机",
+            "random_character": "随机",
+        }
+        target = character.lower()
+        max_nav_steps = 8  # 最多导航 8 步，防菜单结构异常死循环
+        # v0.107 character_select 屏三步流程：点角色(toggle选中) -> confirm(确认) -> embark(出发)
+        # 用状态机记录走到哪步：None=未选角, "chosen"=已选角, "confirmed"=已确认
+        char_step = None
+
+        for _ in range(max_nav_steps):
+            st = self._state.get("state_type")
+            if st != "menu":
+                break
+
+            ms = self._state.get("menu_screen")
+            opts = self._state.get("options", []) or []
+            # 规范化 options：dict 取 name，str 原样
+            opt_names = []
+            opt_map = {}
             for o in opts:
-                if not isinstance(o, dict):
+                n = o.get("name") if isinstance(o, dict) else o
+                if n is None:
                     continue
-                o_name = str(o.get("name", "")).lower()
-                if target == o_name:
-                    chosen = o.get("name")
-                    break
-            # 2. Match characters name (Chinese, e.g. 铁甲战士)
-            if not chosen:
-                for c in chars:
-                    cn = str(c.get("name", ""))
-                    if target in cn.lower() or cn.lower() in target:
-                        chosen = cn
-                        break
-            # 3. Lookup alias table (english alias -> chinese -> english id)
-            if not chosen and target in char_aliases:
-                cn_name = char_aliases[target]
-                for en_alias, cn in char_aliases.items():
-                    if cn == cn_name:
-                        o = next((o for o in opts if isinstance(o, dict) and
-                                  (o.get("name", "").lower() == en_alias or
-                                   o.get("name", "").lower().startswith(en_alias))), None)
-                        if o:
-                            chosen = o.get("name")
+                opt_names.append(str(n))
+                opt_map[str(n)] = n
+
+            # 决定这一步选什么
+            choice = None
+            if ms == "main":
+                choice = "singleplayer" if "singleplayer" in opt_names else None
+            elif ms in ("singleplayer", None):
+                choice = "standard" if "standard" in opt_names else None
+            elif ms == "character_select":
+                # v0.107 选角三步：点角色(toggle) -> confirm -> embark
+                # 按 char_step 状态依次推进，避免重复点角色或漏点 confirm
+                if char_step is None:
+                    # 步骤1：点角色选中（toggle）
+                    for n in opt_names:
+                        if n.lower() == target:
+                            choice = n
+                            char_step = "chosen"
                             break
-            if chosen:
-                self.client.menu_select(chosen, seed=seed)
+                    if not choice:
+                        chars = self._state.get("characters", []) or []
+                        for c in chars:
+                            cn = str(c.get("name", ""))
+                            if target in cn.lower() or cn.lower() in target:
+                                choice = cn
+                                char_step = "chosen"
+                                break
+                    if not choice and target in char_aliases:
+                        cn_name = char_aliases[target]
+                        for n in opt_names:
+                            if n == cn_name:
+                                choice = n
+                                char_step = "chosen"
+                                break
+                elif char_step == "chosen":
+                    # 步骤2：点 confirm 确认选角并出发（mod message 会显示 "Embarking on run"）
+                    # confirm 本身就是 embark，不要再单独点 embark（会失败）
+                    if "confirm" in opt_names:
+                        choice = "confirm"
+                        char_step = "embarked"
+                # char_step="embarked" 后：confirm 已触发转场，但游戏可能还在
+                # character_select 过渡态（settle 超时读到旧屏）。这时不点任何动作，
+                # 靠下面的延长 settle 等转场完成，循环顶部 st != "menu" 会退出。
             else:
-                first = next((o for o in opts if o not in ("back",)), None)
-                if first:
-                    self.client.menu_select(first, seed=seed)
-            self.get_state()
+                # 未知 menu_screen（embark 确认屏等）：优先推进类选项
+                for kw in ("embark", "continue", "proceed", "start", "begin", "confirm"):
+                    for n in opt_names:
+                        if kw in n.lower():
+                            choice = n
+                            break
+                    if choice:
+                        break
+                if not choice:
+                    for n in opt_names:
+                        if n.lower() != "back":
+                            choice = n
+                            break
+
+            if not choice:
+                break
+
+            option_val = opt_map.get(choice, choice)
+            try:
+                self.client.menu_select(option_val, seed=seed)
+            except Exception:
+                break
+            seed = None  # 只第一次传 seed
+
+            # settle：等状态变化并稳定
+            # embarked 后游戏在转场（"Embarking on run"），但 _settle_screen_change
+            # 可能误判（state_type 短暂变化又回到 menu）。embarked 后改用主动轮询：
+            # 直接读状态直到 state_type 真正离开 menu，用更长超时。
+            import time as _t
+            if char_step == "embarked":
+                # embark 转场：轮询直到离开 menu（最长 20 秒）
+                deadline = _t.time() + 20.0
+                while _t.time() < deadline:
+                    _t.sleep(0.5)
+                    try:
+                        self.get_state()
+                    except Exception:
+                        continue
+                    cur_st = self._state.get("state_type")
+                    if cur_st != "menu":
+                        break
+            else:
+                pre_sig = self._state_sig()
+                try:
+                    self._settle_screen_change(pre_sig)
+                except Exception:
+                    pass
         return self._state

@@ -26,6 +26,7 @@ sts2-play = "sts2_rl.cli:play"
 sts2-record = "sts2_rl.cli:record"
 sts2-train = "sts2_rl.cli:train"
 sts2-bc-play = "sts2_rl.cli:bc_play"
+sts2-rl-train = "sts2_rl.cli:rl_train"
 
 [build-system]
 requires = ["hatchling"]

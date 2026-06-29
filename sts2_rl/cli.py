@@ -155,15 +155,26 @@ def train() -> None:
     parser = argparse.ArgumentParser(prog="sts2-train", description="BC 训练")
     parser.add_argument("--data-dir", default="data/runs", help="数据目录")
     parser.add_argument("--out-dir", default="data/models", help="模型输出目录")
-    parser.add_argument("--provider", default="claude", help="用哪个 provider 的数据")
+    parser.add_argument("--provider", default="claude",
+                        help="用哪个 provider 的数据（可逗号分隔混训，如 claude,human）")
     parser.add_argument("--epochs", type=int, default=20, help="训练轮数")
     parser.add_argument("--batch-size", type=int, default=4, help="batch size")
     parser.add_argument("--lr", type=float, default=1e-4, help="学习率")
-    parser.add_argument("--hidden-dim", type=int, default=128, help="Transformer 隐藏维度")
-    parser.add_argument("--n-layers", type=int, default=3, help="Transformer 层数")
+    parser.add_argument("--hidden-dim", type=int, default=256, help="Transformer 隐藏维度（默认 256，堵位置先验后需更大容量学语义）")
+    parser.add_argument("--n-layers", type=int, default=4, help="Transformer 层数（默认 4）")
     parser.add_argument("--max-len", type=int, default=256, help="最大序列长度")
     parser.add_argument("--val-ratio", type=float, default=0.15, help="验证集比例")
+    parser.add_argument("--min-steps", type=int, default=10,
+                        help="过滤短局阈值（步数<此值的文件跳过，防 mod_error 噪声；0=不过滤）")
+    parser.add_argument("--drop-state-types", default="",
+                        help="丢弃特定 state_type 的样本（逗号分隔，如 crystal_sphere）；默认不丢")
+    parser.add_argument("--dropout", type=float, default=0.2, help="模型 dropout（正则化，默认 0.2）")
+    parser.add_argument("--weight-decay", type=float, default=0.05, help="AdamW 权重衰减（默认 0.05）")
+    parser.add_argument("--early-stop-patience", type=int, default=5,
+                        help="val_acc 连续 N 轮不创新高则早停（0=关闭早停）")
     args = parser.parse_args()
+
+    drop_types = set(s.strip() for s in args.drop_state_types.split(",") if s.strip()) or None
 
     from .bc.train import train as run_train
     summary = run_train(
@@ -177,6 +188,11 @@ def train() -> None:
         n_layers=args.n_layers,
         max_len=args.max_len,
         val_ratio=args.val_ratio,
+        min_steps=args.min_steps,
+        drop_state_types=drop_types,
+        dropout=args.dropout,
+        weight_decay=args.weight_decay,
+        early_stop_patience=args.early_stop_patience,
     )
     print("== train summary ==")
     print(json.dumps({k: v for k, v in summary.items() if k != "history"}, ensure_ascii=False, indent=2))
@@ -221,3 +237,58 @@ def bc_play() -> None:
     summary = agent.run()
     print("== run summary ==")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+
+def rl_train() -> None:
+    """Online RL 微调：BC warm-start + REINFORCE with baseline。
+
+    在真游戏上跑 N 局，每局采集轨迹后更新 policy + value head。
+    BC 模型作为初始策略，value head 随机初始化。
+    checkpoint 每局保存（防游戏闪退），按 episode return 保存 best。
+    """
+    parser = argparse.ArgumentParser(prog="sts2-rl-train",
+                                     description="Online RL 微调（BC warm-start + REINFORCE）")
+    parser.add_argument("--model", default="data/models/bc_best.pt", help="BC warm-start 模型路径")
+    parser.add_argument("--out-dir", default="data/models", help="模型输出目录")
+    parser.add_argument("--episodes", type=int, default=50, help="训练局数")
+    parser.add_argument("--gamma", type=float, default=0.99, help="折扣因子")
+    parser.add_argument("--lr-policy", type=float, default=1e-4, help="policy 学习率（encoder+scorer）")
+    parser.add_argument("--lr-value", type=float, default=1e-3, help="value head 学习率")
+    parser.add_argument("--value-weight", type=float, default=0.5, help="value loss 权重")
+    parser.add_argument("--temperature", type=float, default=1.0,
+                        help="采样温度（1.0=标准 softmax；<1 更确定；>1 更探索）")
+    parser.add_argument("--character", default="ironclad", help="开局角色")
+    parser.add_argument("--seed", default=None, help="开局 seed（可选）")
+    parser.add_argument("--max-steps", type=int, default=3000, help="单局最大步数")
+    parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"],
+                        help="训练设备（auto 自动选 cuda）")
+    parser.add_argument("--step-pause", type=float, default=0.1, help="发动作后初始等待秒数")
+    parser.add_argument("--settle-timeout", type=float, default=8.0,
+                        help="每步等状态稳定的上限秒数（转场慢就调大）")
+    parser.add_argument("--checkpoint-every", type=int, default=1,
+                        help="每 N 局保存 checkpoint（默认 1=每局保存）")
+    args = parser.parse_args()
+
+    from .env import StS2Env
+    from .rl.train import train_rl
+
+    env = StS2Env(step_pause=args.step_pause, settle_timeout=args.settle_timeout)
+    summary = train_rl(
+        env=env,
+        model_path=args.model,
+        out_dir=args.out_dir,
+        episodes=args.episodes,
+        gamma=args.gamma,
+        lr_policy=args.lr_policy,
+        lr_value=args.lr_value,
+        value_loss_weight=args.value_weight,
+        temperature=args.temperature,
+        max_steps=args.max_steps,
+        character=args.character,
+        seed=args.seed,
+        device=args.device,
+        checkpoint_every=args.checkpoint_every,
+    )
+    print("== rl-train summary ==")
+    print(json.dumps({k: v for k, v in summary.items() if k != "history"}, ensure_ascii=False, indent=2))

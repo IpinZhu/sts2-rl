@@ -62,14 +62,42 @@ def _combat_actions(state: dict) -> list[dict]:
 
 
 def _menu_actions(state: dict) -> list[dict]:
-    """menu：menu_select(option)，排除 blocked_options。game_over 只允许 main_menu。"""
+    """menu：menu_select(option)，排除 blocked_options。game_over 只允许 main_menu。
+
+    StS2 v0.107 的 character_select 屏 options 返回 dict 列表
+    （如 [{"name": "IRONCLAD"}, "back"]），不是纯字符串。dict 不可哈希，
+    直接 `o not in blocked` 会触发 unhashable type: 'dict'。
+    这里把 options 和 blocked_options 都规范化成字符串再过滤。
+    """
     if state.get("state_type") == "game_over" or state.get("menu_screen") == "game_over":
         return [{"action": "menu_select", "option": "main_menu"}]
-    options = state.get("options", []) or []
+    raw_options = state.get("options", []) or []
+    raw_blocked = state.get("blocked_options", []) or []
+
+    def _opt_name(o) -> str | None:
+        """把 option 元素规范化成可比较的字符串。
+        dict 取 'name' 字段（StS2 menu option 的标准字段）；
+        str 原样返回；其他转 str。None 元素跳过。
+        """
+        if isinstance(o, dict):
+            return o.get("name")
+        if o is None:
+            return None
+        return str(o)
+
     blocked = set()
-    for b in state.get("blocked_options", []) or []:
-        blocked.add(b.get("name") if isinstance(b, dict) else b)
-    return [{"action": "menu_select", "option": o} for o in options if o not in blocked]
+    for b in raw_blocked:
+        n = _opt_name(b)
+        if n is not None:
+            blocked.add(n)
+
+    actions = []
+    for o in raw_options:
+        n = _opt_name(o)
+        if n is None or n in blocked:
+            continue
+        actions.append({"action": "menu_select", "option": n})
+    return actions
 
 
 def derive_legal_actions(state: dict) -> list[dict]:
@@ -83,9 +111,6 @@ def derive_legal_actions(state: dict) -> list[dict]:
         hs = state.get("hand_select", {}) or {}
         cards = hs.get("cards", []) or []
         acts = [{"action": "combat_select_card", "card_index": c["index"]} for c in cards if "index" in c]
-        # 跟 card_select/bundle_select 同款门控：can_confirm=false 时只给 select，
-        # 选了之后 mod 才把 can_confirm 置 true，这时才给 confirm。
-        # 否则 LLM 可能直接选 confirm 但 mod 还没就绪，动作失败。
         if hs.get("can_confirm", False):
             acts.append({"action": "combat_confirm_selection"})
         return acts
@@ -99,8 +124,6 @@ def derive_legal_actions(state: dict) -> list[dict]:
         for it in items:
             if "index" not in it:
                 continue
-            # 药水奖励：药水栏满时领不了（mod 静默拒绝，items 不变 → no_progress）。
-            # 过滤掉，让 LLM 直接 proceed 跳过。
             if it.get("type") == "potion" and max_slots is not None and len(potions) >= max_slots:
                 continue
             acts.append({"action": "claim_reward", "index": it["index"]})
@@ -159,8 +182,6 @@ def derive_legal_actions(state: dict) -> list[dict]:
         cs = state.get("card_select", {}) or {}
         cards = cs.get("cards", []) or []
         acts = []
-        # 还没选够（无预览/不能确认）时，select_card 是 toggle，可继续选/取消选
-        # 选够了（preview_showing 或 can_confirm）时，加 confirm
         if not (cs.get("can_confirm", False) or cs.get("preview_showing", False)):
             acts = [{"action": "select_card", "index": c["index"]}
                     for c in cards if isinstance(c, dict) and "index" in c]
@@ -174,7 +195,6 @@ def derive_legal_actions(state: dict) -> list[dict]:
         bs = state.get("bundle_select", {}) or {}
         bundles = bs.get("bundles", []) or []
         acts = []
-        # 同 card_select：没预览时可 select_bundle 打开预览；预览开后才能 confirm
         if not (bs.get("can_confirm", False) or bs.get("preview_showing", False)):
             acts = [{"action": "select_bundle", "index": b["index"]} for b in bundles if "index" in b]
         if bs.get("can_confirm", False):
@@ -182,24 +202,29 @@ def derive_legal_actions(state: dict) -> list[dict]:
         if bs.get("can_cancel", False):
             acts.append({"action": "cancel_bundle_selection"})
         return acts
-        if rs.get("can_skip", False):
-            acts.append({"action": "skip_relic_selection"})
-        return acts
 
     if st == "crystal_sphere":
         cs = state.get("crystal_sphere", {}) or {}
         acts = []
         cur_tool = cs.get("tool")
-        # set_tool：只在不是当前值时提供（设成已经是的值是无效动作）
-        if cs.get("can_use_big_tool", True) and cur_tool != "big":
+        can_big = cs.get("can_use_big_tool", False)
+        can_small = cs.get("can_use_small_tool", False)
+        cells = cs.get("clickable_cells", []) or []
+        # 过渡态保险：能占卜但 clickable_cells 还没加载出来（进入瞬间的第一帧，
+        # tool=None / can_proceed=True / cells=[]）。此时 derive 只会返回 set_tool，
+        # 但 set_tool 在 tool 已是该值时是无效动作，LLM/BC 选了就卡死 no_progress。
+        # 返回空让 agent 识别"过渡态无合法动作"，触发重读等待画面加载完成。
+        if (can_big or can_small) and not cells:
+            return []
+        if can_big and cur_tool != "big":
             acts.append({"action": "crystal_sphere_set_tool", "tool": "big"})
-        if cs.get("can_use_small_tool", True) and cur_tool != "small":
+        if can_small and cur_tool != "small":
             acts.append({"action": "crystal_sphere_set_tool", "tool": "small"})
-        # click_cell: only when divinations left (can_use_big/small_tool True)
-        can_divine = cs.get("can_use_big_tool", False) or cs.get("can_use_small_tool", False)
+        can_divine = can_big or can_small
         if can_divine:
-            for cell in cs.get("clickable_cells", []) or []:
-                x, y = cell.get("x"), cell.get("y")
+            for cell in cells:
+                x = cell.get("x")
+                y = cell.get("y")
                 if x is not None and y is not None:
                     acts.append({"action": "crystal_sphere_click_cell", "x": x, "y": y})
         if cs.get("can_proceed", False):
@@ -209,7 +234,6 @@ def derive_legal_actions(state: dict) -> list[dict]:
     if st in ("menu", "game_over"):
         return _menu_actions(state)
 
-    # unknown / overlay / None
     return []
 
 

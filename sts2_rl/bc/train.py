@@ -31,12 +31,23 @@ class BCDataset(Dataset):
     """单个样本 = (state_text, action_texts[], chosen_index)。
 
     action_texts 用 describe_action 生成（跟 LLM 看到的 LEGAL ACTIONS 一致）。
+
+    shuffle=True（训练集）时对 action_texts 做随机置换并同步重映射 chosen_index，
+    消除"模型无脑选 idx=0"的位置先验。诊断：data/runs 里 chosen_index 0-2 占
+    89.3%、play_card 在 legal_actions 里 100% 排位置 0，模型退化成记位置不看内容。
+    打乱后位置先验失效，模型必须看 action_text 内容才能预测对。验证集 shuffle=False
+    保持原序，保证评估一致性。
     """
 
-    def __init__(self, samples: list[dict], tokenizer: TextTokenizer, max_len: int = 384):
+    def __init__(self, samples: list[dict], tokenizer: TextTokenizer, max_len: int = 384,
+                 shuffle: bool = False, seed: int | None = None):
         self.samples = samples
         self.tokenizer = tokenizer
         self.max_len = max_len
+        self.shuffle = shuffle
+        # 用独立 Random 让训练打乱可复现（seed 固定时），又不影响全局 random 状态
+        import random as _r
+        self._rng = _r.Random(seed)
 
     def __len__(self):
         return len(self.samples)
@@ -60,6 +71,20 @@ class BCDataset(Dataset):
                     if len(parts) > 1:
                         action_texts.append(parts[1].strip())
 
+        chosen_index = s["chosen_index"]
+        n_legal = len(action_texts)
+
+        # 训练时随机打乱 action 顺序，同步重映射 chosen_index。
+        # 关键：先建一个 [0..n-1] 的 perm，打乱后 perm[new_pos] = old_pos，
+        # 则 old_chosen -> new_chosen = perm.index(old_chosen)。
+        if self.shuffle and n_legal > 1 and chosen_index is not None and 0 <= chosen_index < n_legal:
+            perm = list(range(n_legal))
+            self._rng.shuffle(perm)
+            # perm[new_pos] = old_pos，所以 old->new 用反向查表
+            old_to_new = {old: new for new, old in enumerate(perm)}
+            action_texts = [action_texts[perm[new]] for new in range(n_legal)]
+            chosen_index = old_to_new[s["chosen_index"]]
+
         # 编码每个 (state, action) pair
         all_ids, all_mask = [], []
         for at in action_texts:
@@ -70,7 +95,7 @@ class BCDataset(Dataset):
         return {
             "input_ids": torch.tensor(all_ids, dtype=torch.long),  # (n_actions, seq_len)
             "attention_mask": torch.tensor(all_mask, dtype=torch.long),
-            "chosen_index": s["chosen_index"],
+            "chosen_index": chosen_index,
             "n_legal": s["n_legal"],
         }
 
@@ -110,18 +135,30 @@ def collate_fn(batch: list[dict], max_actions: int = 20) -> dict:
 def train(
     data_dir: str = "data/runs",
     out_dir: str = "data/models",
-    provider: str = "claude",
+    provider: str | list[str] | None = "claude",
     epochs: int = 20,
     batch_size: int = 4,
     lr: float = 1e-4,
-    hidden_dim: int = 128,
-    n_layers: int = 3,
+    hidden_dim: int = 256,
+    n_layers: int = 4,
     n_heads: int = 4,
     max_len: int = 256,
     val_ratio: float = 0.15,
     seed: int = 42,
+    min_steps: int = 10,
+    drop_state_types: set[str] | None = None,
+    dropout: float = 0.2,
+    weight_decay: float = 0.05,
+    early_stop_patience: int = 5,
 ) -> dict:
-    """训练 BC 模型。"""
+    """训练 BC 模型。
+
+    正则化（缓解过拟合——history 显示 epoch 13 后 val_loss 持续上涨）：
+    - dropout：模型 Transformer + scorer 的 dropout（默认 0.2，原 0.1）
+    - weight_decay：AdamW 权重衰减（默认 0.05，原 0.01）
+    - early_stop_patience：val_acc 连续 N 轮不创新高则停（默认 5；设 0 关闭）
+    数据清洗：min_steps 过滤短局，drop_state_types 丢特定状态样本。
+    """
 
     # 设置设备：ZLUDA 兼容性检测
     device = torch.device("cpu")
@@ -140,8 +177,12 @@ def train(
         print(f"GPU: {torch.cuda.get_device_name(0)}")
 
     # 加载数据
-    print(f"\n== 加载数据 (provider={provider}) ==")
-    samples = load_runs(data_dir, provider=provider, min_steps_per_file=0)
+    print(f"\n== 加载数据 (provider={provider}, min_steps={min_steps}) ==")
+    samples = load_runs(
+        data_dir, provider=provider,
+        min_steps_per_file=min_steps,
+        drop_state_types=drop_state_types,
+    )
     if not samples:
         print("[错误] 没有数据！")
         return {"error": "no data"}
@@ -167,8 +208,8 @@ def train(
     # 构建 dataset
     # 需要把 legal_actions 原始数据传进去（data.py 没存，重新从文件加载）
     # 简化：直接用 legal_text 的行作为 action_texts
-    train_ds = BCDataset(train_samples, tokenizer, max_len=max_len)
-    val_ds = BCDataset(val_samples, tokenizer, max_len=max_len)
+    train_ds = BCDataset(train_samples, tokenizer, max_len=max_len, shuffle=True, seed=seed)
+    val_ds = BCDataset(val_samples, tokenizer, max_len=max_len, shuffle=False)
 
     train_loader = DataLoader(
         train_ds, batch_size=batch_size, shuffle=True,
@@ -187,12 +228,14 @@ def train(
         n_layers=n_layers,
         n_heads=n_heads,
         max_len=max_len,
+        dropout=dropout,
     ).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"参数量: {n_params:,} ({n_params/1e6:.1f}M)")
+    print(f"正则化: dropout={dropout}, weight_decay={weight_decay}, early_stop_patience={early_stop_patience}")
 
     # 优化器
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
     criterion = nn.CrossEntropyLoss()
 
@@ -200,6 +243,7 @@ def train(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     best_val_acc = 0.0
+    no_improve_epochs = 0
     history = []
 
     print(f"\n== 开始训练 ({epochs} epochs) ==")
@@ -294,9 +338,10 @@ def train(
             "lr": scheduler.get_last_lr()[0],
         })
 
-        # 保存最佳模型
+        # 保存最佳模型 + early stopping 计数
         if val_acc > best_val_acc:
             best_val_acc = val_acc
+            no_improve_epochs = 0
             ckpt_path = out_dir / "bc_best.pt"
             torch.save({
                 "model_state": model.state_dict(),
@@ -312,6 +357,11 @@ def train(
                 "val_acc": val_acc,
             }, ckpt_path)
             print(f"  -> best model saved (val_acc={val_acc:.3f})")
+        elif early_stop_patience > 0:
+            no_improve_epochs += 1
+            if no_improve_epochs >= early_stop_patience:
+                print(f"  -> early stop: val_acc 连续 {no_improve_epochs} 轮未创新高，停止训练（best={best_val_acc:.3f}）")
+                break
 
     # save final model + history
     final_path = out_dir / "bc_final.pt"

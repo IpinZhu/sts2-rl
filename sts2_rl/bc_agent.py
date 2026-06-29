@@ -187,6 +187,15 @@ class BCAgent:
         victory = None
         last_reward = 0.0
         while step < self.max_steps:
+            # 决策前重读一次最新 state（同 LLM agent）。crystal_sphere 进入瞬间存在
+            # 过渡帧（tool=None / cells=[]），derive 出来只有 set_tool 会让 BC 选无效
+            # 动作卡死。重读保证 derive 用最新 state。失败走 mod_error 路径。
+            try:
+                state = env.get_state()
+            except Exception as e:  # noqa: BLE001
+                self._log(f"[停止] 决策前重读状态失败（mod 可能崩溃）: {e}")
+                terminal = "mod_error"
+                break
             st = state.get("state_type")
             terminal = st
             if st == "game_over":

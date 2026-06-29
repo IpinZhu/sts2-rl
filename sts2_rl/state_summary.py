@@ -93,7 +93,12 @@ def summarize_state(state: dict) -> str:
 
     if st == "menu":
         parts.append(f"menu_screen={state.get('menu_screen')}")
-        parts.append("options: " + ", ".join(state.get("options", []) or []))
+        # options 元素可能是 dict（如 character_select 屏返回 {"name":"IRONCLAD"}），
+        # 直接 join 会触发 "expected str instance, dict found"。规范化成 name 字段。
+        raw_opts = state.get("options", []) or []
+        opt_names = [o.get("name") if isinstance(o, dict) else o for o in raw_opts]
+        opt_names = [str(o) for o in opt_names if o is not None]
+        parts.append("options: " + ", ".join(opt_names))
         return "\n".join(parts)
 
     # 其余状态都带 player（非菜单）

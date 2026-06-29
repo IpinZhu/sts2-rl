@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sts2": {
+      "command": "E:\\Agent\\slaythespire\\.venv\\Scripts\\python.exe",
+      "args": ["E:\\Agent\\slaythespire\\sts2_mcp_server.py"]
+    }
+  }
+}

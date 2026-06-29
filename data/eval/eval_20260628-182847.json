@@ -1,0 +1,27 @@
+{
+  "model": "data/models/bc_best.pt",
+  "n_games": 1,
+  "temperature": 0.0,
+  "character": "ironclad",
+  "timestamp": "2026-06-28T18:28:47.508775",
+  "summary": {
+    "wins": 0,
+    "losses": 1,
+    "unknown": 0,
+    "win_rate": 0.0,
+    "avg_steps": 118.0,
+    "avg_last_reward": -95.0,
+    "terminal_dist": {
+      "game_over": 1
+    }
+  },
+  "games": [
+    {
+      "steps": 118,
+      "terminal": "game_over",
+      "victory": false,
+      "last_reward": -95.0,
+      "elapsed_sec": 115.4
+    }
+  ]
+}

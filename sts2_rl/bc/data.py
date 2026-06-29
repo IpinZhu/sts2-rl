@@ -7,7 +7,7 @@ BC 任务：给定 state 文本，预测 chosen_index（legal_actions 下标）�
 用 summarize_state(state) + render_legal_actions(legal, state) 生成文本输入，
 跟 LLM 决策时看到的 prompt 完全一致——这样 BC 学的就是模仿 LLM 的决策。
 
-支持：过滤 provider、过滤空动作、train/val split。
+支持：过滤 provider、过滤空动作、过滤短局、丢弃指定 state_type、train/val split。
 """
 
 from __future__ import annotations
@@ -23,20 +23,27 @@ from typing import Iterator
 
 def load_runs(
     data_dir: str = "data/runs",
-    provider: str = "claude",
-    min_steps_per_file: int = 0,
+    provider: str | list[str] | None = "claude",
+    min_steps_per_file: int = 10,
+    drop_state_types: set[str] | None = None,
 ) -> list[dict]:
     """加载所有 jsonl 文件，返回样本列表。
 
     每个样本：{state_text, legal_text, chosen_index, n_legal, state, legal_actions,
               chosen_action, file, step}
-    provider: 只加载该 provider 的数据（"claude"/"openai"/"human"），None=全部
-    min_steps_per_file: 跳过步数太少的文件（可能是调试短局）
+    provider: 加载指定 provider 的数据。支持字符串("claude")、列表(["claude","human"])、
+        逗号分隔字符串("claude,human")、None=全部。混训 LLM+human 数据时用列表。
+    min_steps_per_file: 跳过步数太少的文件（mod_error 早期终止的短局是纯噪声，
+        默认 10；设 0 关闭）。历史数据里大量 0-7 步短局是连接失败/500 噪声，
+        BC 学不到东西反而稀释有效信号。
+    drop_state_types: 丢弃特定 state_type 的样本（如 {"crystal_sphere"} 避免学
+        卡循环的 toggle 流程）。默认 None=不丢。
     """
     from ..state_summary import summarize_state, render_legal_actions
 
     samples = []
     files = sorted(Path(data_dir).glob("*.jsonl"))
+    n_skipped_short = 0
 
     for fn in files:
         records = []
@@ -50,13 +57,20 @@ def load_runs(
         if not records:
             continue
 
-        # 检查 provider
+        # 检查 provider（支持字符串/列表/逗号分隔/None）
         file_provider = records[0].get("provider", "")
-        if provider and file_provider != provider:
-            continue
+        if provider:
+            # 归一化成 set
+            if isinstance(provider, str):
+                want = set(p.strip() for p in provider.split(",") if p.strip())
+            else:
+                want = set(provider)
+            if file_provider not in want:
+                continue
 
         # 过滤太短的文件
         if min_steps_per_file > 0 and len(records) < min_steps_per_file:
+            n_skipped_short += 1
             continue
 
         for rec in records:
@@ -71,6 +85,11 @@ def load_runs(
             if not legal:
                 continue
             if chosen_idx < 0 or chosen_idx >= len(legal):
+                continue
+
+            # 丢弃指定 state_type 的样本（如 crystal_sphere 卡循环）
+            st = state.get("state_type", "?")
+            if drop_state_types and st in drop_state_types:
                 continue
 
             # 生成文本（跟 LLM 看到的完全一致）
