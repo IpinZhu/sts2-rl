@@ -1,0 +1,87 @@
+--- a/engine/Sts2Headless/VirtualFs.cs
++++ b/engine/Sts2Headless/VirtualFs.cs
+@@ -6,7 +6,7 @@
+ public static class VirtualFs
+ {
+     public static string ResDir => Path.Combine(GameAssemblies.Dir, "res");
+-    public static string UserDir { get; } = Path.Combine(
++    public static string UserDir { get; } = System.Environment.GetEnvironmentVariable("ALPHADEFECT_USER_DIR") ?? Path.Combine(
+         System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".local/share/sls2/user");
+ 
+     public static string Map(string path)
+--- a/python/sts2env/env.py
++++ b/python/sts2env/env.py
+@@ -6,6 +6,7 @@
+ import selectors
+ import struct
+ import subprocess
++from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+ from pathlib import Path
+ from typing import Any, Sequence
+ 
+@@ -13,7 +14,7 @@
+ 
+ REPO = Path(__file__).resolve().parents[2]
+ DEFAULT_DLL = REPO / "engine" / "Sts2Headless" / "bin" / "Release" / "net9.0" / "Sts2Headless.dll"
+-DOTNET = Path.home() / ".dotnet" / "dotnet"
++DOTNET = Path(os.environ["ALPHADEFECT_DOTNET"]) if "ALPHADEFECT_DOTNET" in os.environ else Path.home() / ".dotnet" / "dotnet"
+ # Rust 引擎（rust-engine/，`sts2-serve frames` 与 C# 的 serve 同协议）；租用机上放 musl 静态版，用 STS2_RUST_BIN 指定
+ RUST_BIN = Path(os.environ.get("STS2_RUST_BIN", REPO / "rust-engine" / "target" / "release" / "sts2-serve"))
+ ENGINES = ("csharp", "rust")
+@@ -154,6 +155,8 @@
+         self._args = (dll, labels, log, engine or default_engine())
+         self.envs = [Sts2Env(*self._args) for _ in range(n)]
+         self._pending: set[int] = set()
++        self._readers = ThreadPoolExecutor(max_workers=n) if os.name == 'nt' else None
++        self._reads = {}
+         self._sel: selectors.BaseSelector | None = None
+         self._failed: dict[int, EngineError] = {}      # 请求发不出去（进程已退出）的，下一次 recv_ready 当作引擎报错返回
+ 
+@@ -199,6 +202,8 @@
+                 self.envs[i] = Sts2Env(*self._args)
+             self._failed[i] = EngineError(f"引擎进程已退出，请求发不出去（{type(e).__name__}）")
+         self._pending.add(i)
++        if self._readers is not None and i not in self._failed:
++            self._reads[i] = self._readers.submit(self.envs[i]._proc.recv)
+ 
+     def send_step(self, i: int, action: int) -> None:
+         self.send(i, {"op": "step", "action": int(action)})
+@@ -215,6 +220,21 @@
+                 self._pending.discard(i)
+             if out:
+                 return out
++        if self._readers is not None:
++            completed, _ = wait(self._reads.values(), timeout=timeout, return_when=FIRST_COMPLETED)
++            out = []
++            for i, future in tuple(self._reads.items()):
++                if future not in completed:
++                    continue
++                self._pending.discard(i)
++                del self._reads[i]
++                try:
++                    out.append((i, parse(future.result())))
++                except EngineError as error:
++                    if self.envs[i]._proc.p.poll() is not None:
++                        self.envs[i] = Sts2Env(*self._args)
++                    out.append((i, error))
++            return out
+         if self._sel is None:
+             self._sel = selectors.DefaultSelector()
+             for i, e in enumerate(self.envs):
+@@ -246,6 +266,8 @@
+             self._sel.close()
+         for e in self.envs:
+             e.close()
++        if self._readers is not None:
++            self._readers.shutdown()
+ 
+     def __enter__(self): return self
+     def __exit__(self, *exc): self.close()
+--- a/python/sts2rl/replay.py
++++ b/python/sts2rl/replay.py
+@@ -157,4 +157,5 @@
+     ci, cf = o.cand_ints, o.cand_feats
+     r["c"] = [[int(ci[k, 0]), _obj(o, int(ci[k, 1])), _obj(o, int(ci[k, 2])), int(ci[k, 3]), _i(cf[k, 0]), _i(cf[k, 1]), _i(cf[k, 2])]
+               for k in range(o.num_actions)]
++    r["teacher_probs"] = [float(x) for x in probs[:o.num_actions]]
+     return r

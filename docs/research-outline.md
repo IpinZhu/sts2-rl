@@ -1,6 +1,6 @@
 # 研究纲要：部分可观测条件下的 STS2 整局反馈控制
 
-**状态：研究草案。** 当前讨论问题定义、信息约束和可检验假设；框架设计和实验实施排在后面。本文不是实验报告，不预设方法有效或具有新颖性。
+**状态：研究草案。** 前半部分记录问题定义、信息约束和可检验假设，末尾记录教师采集与学生基线的本机验收。
 
 ## 1. 研究问题与范围
 
@@ -34,7 +34,7 @@ $$
 
 环境报错、卡死或限步截断时，记录中止原因，此时 $W$ 未知。汇报通关率时同时列出计划局数、正常完成局数和各类未完成局数。
 
-**训练损失待选定学习方法后定义。** 任务奖励规定对局的得分，损失函数规定如何用采集到的数据更新参数。例如，两局在相似的奖励界面都选择了跳过，一局通关、一局死亡。这给出了两条轨迹的回报，单靠这两个结果还无法判定当时拿牌会更好。如何估计某次选择的贡献，是后续训练方法要回答的问题。
+任务奖励为每局提供通关结果。首版学生的离线损失是教师动作分布与学生动作分布的交叉熵。后续若用整局回报微调，仍需估计每步选择对结果的影响。例如，两局在相似的奖励界面都选择了跳过，一局通关、一局死亡，仅凭这两条轨迹仍无法判定当时拿牌会更好。
 
 ### NoSL 信息边界
 
@@ -64,7 +64,7 @@ $$
 - **价值函数**估计指定后续策略的预期结果，例如 $V^\pi(h_t)=\Pr_\pi(W=1\mid h_t)$。它是学习或规划的辅助，不等同于策略。战斗局部价值若采用不同目标，需要说明它与整局目标的关系。
 - **在线搜索**是可选的滚动规划：可以用策略分布给候选动作排序，再用有限预算比较后续情形；只执行当前选择，得到新观测后重新决策。搜索不是理论上必然有效：隐藏状态采样、叶节点估值和推演预算都可能限制收益。
 
-框架阶段再把这些定义落实为独立组件：环境负责规则和动作执行，决策接口只接收合规观测与合法动作，策略可独立运行，搜索模块可选接入。目前不定通信方式、网络结构、RL 算法或训练方案。
+框架中由环境负责规则和动作执行，决策接口接收观测与合法动作，策略可独立运行，搜索模块可选接入。首版学生结构见 [AlphaDefect 批量采集与学生 v1](#alphadefect-批量采集与学生-v1)。最终网络结构和强化学习算法留待实验决策。
 
 ## 4. 假设与未来证据
 
@@ -77,7 +77,7 @@ $$
 
 ## 5. 同题研究与技术路线（2026-11-27）
 
-下表的数字均为预印本作者报告。各组的游戏版本、角色、训练预算和信息条件不同。本项目尚无实测成绩。
+下表的数字均为预印本作者报告。各组的游戏版本、角色、训练预算和信息条件不同。
 
 | 同题工作 | 作者实际测了什么 | 对本项目的影响 |
 |---|---|---|
@@ -161,6 +161,177 @@ $$
 
 本地验收日志在 `data/acceptance/` 下，包含 `first-trajectory.jsonl`、`first-trajectory-result.jsonl` 和 `teacher-route-result.jsonl`。
 
-**硬件与后续测量。** 4060 Ti 服务器可常开，用户报 16 GB，暂按系统内存登记，显存待核实。本机为 7900 XT、64 GB 系统内存。下一批先测每进程内存峰值、教师查询延迟和每小时完成局数。服务器优先安排持续的学生训练或独立评估。若迁入游戏采集，先在服务器单独测量再增加并发。
+### 战斗查询、观测隔离与试采集（2026-11-27）
+
+沿用本机 Windows、游戏 v0.114.0 和 Spire Zero `6c8599a`。本轮使用临时验收程序调用真实游戏程序集。以下数据为框架诊断，种子与正式评估集分开。
+
+| 验收项 | 本机结果 |
+|---|---|
+| 战斗旁路查询 | 种子 `AKT73PURVQ26` 的首个战斗决策，测试教师 `play` 建议打击 `play:3:1`。同一动作前观测和六个合法选项下，执行建议后敌方生命由 37 降至 31，改执行痛击 `play:0:1` 后降至 29。下一次观测中的手牌实例与执行动作一致。两条轨迹共 80 和 91 次决策，均正常死亡且无游戏错误。两次查询耗时 60.5 和 62.9 ms，包含建立本地管道。 |
+| 战斗观测隔离 | 用上游管理端自检在第 1 幕 24 场战斗中抽取 65 个非选牌暂停状态，每个状态以两个独立的重采样种子生成对照。65/65 的公开观测和合法动作顺序均相同。48 个抽牌堆中存在不同种类牌的状态里，36 个在两种重采样条件下得到不同牌序。此结果覆盖 C# 公开观测和动作列表。 |
+| 基线批量采集 | 单进程、铁甲战士 A0、`play + l0 v0-nosl-2`、内部种子基数 2711。32 局全部正常死亡，最远到第 1 幕第 17 层，0 局失败或截断，0 条游戏错误。原生日志共 4,862 条决策，进程墙钟 9.41 秒，约 516 决策/秒，峰值工作集约 257 MiB。该速率对应短基线局与上游简版日志。 |
+| PIMC 搜索预检 | `c0-nosl-2`、`f0-nosl-2`、`v0-nosl-2` 已下载。上游 `--policy pimc` 在首场战斗因缺少 `sts2ai_engine.schema.json` 失败，本机也未找到与该提交和游戏版本对应的 `sts2ai_engine.dll`。PIMC 的隐藏状态隔离、标注能力、胜局覆盖和吞吐待在该原生组件可用后测量。 |
+
+本地日志为 `data/acceptance/` 下的 `combat-*-decisions.jsonl`、`combat-*-runs.jsonl`、`batch-32-*.jsonl`、`observation-selftest.jsonl` 和 `pimc-preflight.jsonl`。批量原生日志的合法动作只记录数量。用于行为克隆的整局数据需要保留首条轨迹验收中的动作列表和选牌约束。
+
+**上游源码包核对。** 本机 `spire-zero-main/` 的归档版本标记为 `a4bb3dc`。该提交相对验收用的 `6c8599a` 只更新了上游实验记录，运行器、搜索引擎、发布脚本和冠军配置均一致。归档只包含源码，缺少 PIMC 的 Windows 原生 DLL 和 schema。上游发布包中两者位于 `Sts2Ai/brain/win-x64/`。创意工坊条目在当前浏览会话中未提供下载入口，尚无可用于本机验收的发布包。
+
+### AlphaDefect 教师接入验收
+
+AlphaDefect 的独立无界面运行器已在本机通过 STS2 v0.114.0 自检。使用上游 `f77831b` 的 `game-v0.114.0/` 和公开权重 `ironclad_ema_v24782.pt`，校验了上游 SHA-256。该权重训练于 v0.113.1，v0.114.0 运行器按各输入特征名和词表做了适配。[上游 v0.114.0 说明](https://github.com/hmty-CHEN/AlphaDefect-Public/blob/f77831b6ea77b8ece32daf1912154ae081da875c/game-v0.114.0/README.md)
+
+| 项目 | 本机结果 |
+|---|---|
+| 整局推理 | 铁甲战士 A0、种子 `AD114A0000`、CPU 单进程、观测格式 28，604 步到达第 48 层通关，耗时 43.86 秒（从首个观察帧到终局）。终局以引擎胜利标志判定。终局帧生命字段为 0，最后一次可行动观测为 73。 |
+| 教师标签 | 每步保存候选列表和完整概率向量。604 步的候选数与概率数一致，概率和在数值误差内为 1，实际执行动作均为贪心选项。记录包含紧凑回放观测，后续统一训练输入格式时仍需核对字段覆盖。 |
+| 学生动作可独立执行 | 同种子回到首场战斗的同一观测，教师选择候选 3（打击），执行后敌方生命由 45 降至 39。另一环境执行候选 0（痛击），敌方生命降至 37。两边手牌按实际执行的牌更新。 |
+| 信息边界 | 请求显式关闭 `privileged`、`oracle`、`future_content`，教师只做网络推理。观测仍含上游计算的预览特征，正式采集前需核对其公开可推导性，以及隐状态扰动下教师输出是否保持一致。 |
+| 首轮并行试跑 | 两局均在第三幕触发 90 秒限制，按截断记录。随后用单进程重跑了其中一个种子。现有样本只用于接口验收。 |
+
+应用 [Windows 验收补丁](../patches/alphadefect-v0.114.0-windows.patch) 时，从上游 `game-v0.114.0/` 根目录运行 `git apply`。补丁允许通过 `ALPHADEFECT_DOTNET` 和 `ALPHADEFECT_USER_DIR` 指定 Windows 运行路径，为 Windows 进程管道增加异步读，并在回放里输出完整概率向量。游戏程序集和本地资源目录仍由 `STS2_GAME_DIR` 指定。验收数据存于本地 `data/acceptance/alphadefect-*.jsonl`。该教师可独立产出蒸馏标签，Spire Zero 的 PIMC 验收是另一条待验证路径。
+
+### AlphaDefect 批量采集与学生 v1
+
+第一版采用无记忆的候选动作评分网络。输入包含当前生命、格挡、能量、楼层和按区域分组的实体嵌入，以及合法候选及其对象特征。每组实体做均值池化，局面编码器的隐藏层宽度为 `96 → 64`。每个候选拼接同一局面编码，再用共享的 96 宽 MLP 输出一个分数。训练在合法候选上做 softmax，通过软目标交叉熵拟合教师的动作概率；运行时直接执行最高分候选。敌方生命用对数压缩，避免引擎给特殊敌人的 `1e9` 名义生命值主导梯度。模型共 101,089 个可训练参数。
+
+首批教师在 v0.114.0 铁甲战士 A0 生成 6 局完整胜局，共 3,632 次决策。按整局种子划分，`TEACHA0000` 至 `TEACHA0003` 的 2,371 次决策用于训练，`TEACHA0004` 至 `TEACHA0005` 的 1,261 次决策用于选模型。学生推理入口只加载学生权重，对局种子交给环境。运行器关闭特权观测、Oracle 和未来内容，并检查相应字段。候选字段与排列的隐状态扰动测试仍待完成。
+
+训练 25 轮，按验证集交叉熵选择第 3 轮权重。验证交叉熵为 1.249，均匀选动作的参考值为 1.540；在有多个合法动作的 1,154 个验证决策上，与教师最高概率动作的一致率为 40.8%。两局学生测试均使用训练和验证之外的种子，所有实际执行的动作均在合法候选列表内。
+
+| 种子 | 学生独立运行 | 同种子教师 |
+|---|---|---|
+| `STUDNT0000` | 109 次决策，第 9 层正常死亡 | 708 次决策，第 48 层通关 |
+| `STUDNT0001` | 148 次决策，第 8 层正常死亡 | 未运行 |
+
+两局用于验收独立决策与终局记录，正式通关率需要更大的独立种子集。学生轨迹在 `data/runs/alphadefect-a0/student-v1-smoke/`，教师对照在同级的 `teacher-smoke/`，权重和训练指标在 `data/models/alphadefect-a0/`。
+
+采集入口为 [`scripts/alphadefect_rollout.py`](../scripts/alphadefect_rollout.py)，训练入口为 [`scripts/train_alphadefect_student.py`](../scripts/train_alphadefect_student.py)。先准备已打补丁并编译的 AlphaDefect、隔离的游戏程序集和资源目录、.NET 9，以及带 PyTorch 和 NumPy 的 Python。以下命令从项目根目录运行。`$alpha`、`$gameBin`、`$dotnet`、`$python` 和 `$teacher` 分别指向上游 `game-v0.114.0` 目录、隔离游戏目录、dotnet 可执行文件、Python 可执行文件和教师权重。
+
+```powershell
+$engineArgs = @('--upstream', $alpha, '--game-bin', $gameBin, '--dotnet', $dotnet)
+$run = 'data/runs/alphadefect-a0'
+$model = 'data/models/alphadefect-a0/student-v1.pt'
+# 重新采集时选用新的输出目录。
+0..5 | ForEach-Object {
+    $split = if ($_ -lt 4) { 'train' } else { 'validation' }
+    & $python scripts/alphadefect_rollout.py @engineArgs --teacher $teacher `
+        --out "$run/$split" --seed ('TEACHA{0:D4}' -f $_)
+    if ($LASTEXITCODE) { throw "Teacher rollout failed for seed $_" }
+}
+& $python scripts/train_alphadefect_student.py --train "$run/train" `
+    --validation "$run/validation" --vocab "$alpha/engine/catalog/vocab.txt" --out $model
+& $python scripts/alphadefect_rollout.py @engineArgs --student $model `
+    --out "$run/student-v1-smoke" --seed STUDNT0000
+```
+
+教师推理和学生训练支持 `--device cuda`。PyTorch 在 NVIDIA CUDA 和 AMD ROCm 上使用同一设备名。RX 7900 XT 已在普通 PowerShell 用现有 ROCm 环境完成显存分配、矩阵乘法和反向传播。Codex 的 Windows AppContainer 进程可枚举显卡，但 HIP 显存分配触发访问异常。本机 GPU 实验从普通 PowerShell 启动，先用独立输出目录测同种子动作和耗时。
+
+```powershell
+& $python scripts/alphadefect_rollout.py @engineArgs --teacher $teacher --device cuda `
+    --out "$run/teacher-gpu-smoke" --seed STUDNT0000
+& $python scripts/train_alphadefect_student.py --train "$run/train" `
+    --validation "$run/validation" --vocab "$alpha/engine/catalog/vocab.txt" `
+    --device cuda --epochs 1 --out 'data/models/alphadefect-a0/student-rocm-smoke.pt'
+```
+
+**硬件与后续测量。** 4060 Ti 服务器可常开，用户报 16 GB，暂按系统内存登记，显存待核实。本机为 7900 XT、64 GB 系统内存，本轮使用 CPU。批量扩大前测量每进程内存峰值和单位时间完成局数。若迁入游戏采集，先在服务器单独测量再增加并发。
+
+### 32 局蒸馏示范与同种子对照（2026-11-28）
+
+固定 v1 的结构、输入和软目标损失，沿用相同的两局验证集。新增 28 局教师训练示范，与原有 4 局合并，共 32 局、20,557 步。两版都从相同初始随机种子训练，AdamW 学习率为 0.002，批大小 64，均训练 25 轮。扩大数据后每轮更新次数随之增加。依据验证交叉熵，4 局版选第 3 轮（1.249），32 局版选第 5 轮（1.149）。
+
+在相同的 16 个新种子上独立运行教师和两版学生，均为 v0.114.0 铁甲战士 A0。48 局均正常结束，执行动作均通过合法性检查。
+
+| 策略 | 通关 | 进入第二幕 | 终止楼层中位数 | 平均楼层 |
+|---|---:|---:|---:|---:|
+| AlphaDefect 教师 | 16/16 | 16/16 | 48 | 48.13 |
+| 学生，4 局示范 | 0/16 | 0/16 | 9 | 10.13 |
+| 学生，32 局示范 | 0/16 | 0/16 | 13.5 | 13.25 |
+
+按种子配对，32 局版在 11 局走得更远，3 局持平，2 局较早结束，平均多走 3.13 层。按种子重采样的描述性 95% bootstrap 区间为 0.81–5.38 层。两版分别有 2 局和 6 局到达第 17 层。这个样本检出了第一幕推进差异，尚未观测到学生突破第一幕。
+
+在留出种子的教师轨迹上，两版学生给完全相同的观测打分。下表只统计有多个合法动作的决策。
+
+| 场景 | 决策数 | 4 局版与教师最高分动作一致率 | 32 局版与教师最高分动作一致率 |
+|---|---:|---:|---:|
+| 总体 | 9,728 | 43.9% | 52.8% |
+| 战斗 | 7,537 | 42.2% | 48.9% |
+| 奖励选牌 | 265 | 29.8% | 58.9% |
+| 路线 | 400 | 73.8% | 79.3% |
+
+战斗仍是最大的一类逐步分歧。第一幕教师局面上，教师选择继续行动而学生选择结束回合的次数由 8 增至 14。该计数用于找待复盘的局面；战斗和非战斗决策对死亡的贡献需要在学生走到的状态上做对照。v1 的输入尚未编码敌人已显示的意图和能力状态，可以先围绕这些局面核对信息缺口及教师补标的收益。
+
+**性能。** 12 路 CPU 并行采集使用每教师进程 1 个 PyTorch 线程。44 局新教师轨迹中，准备、教师推理、游戏步进、记录分别占观测循环时间的 0.36%、97.75%、1.49%、0.40%。教师推理包含把组好的批转为张量、网络前向和计算动作概率。采集、训练和同种子评估总用时约 8 分 55 秒。这个计时支持先测试 GPU 批推理，Python 调度和日志留在当前实现中。
+
+实验目录为 `data/runs/alphadefect-a0-scale32/`，`manifest.json` 记录各集合的种子与初始权重校验值，`summary.json` 保留逐种子楼层、分场景指标和计时。新增种子使用 Python `random.Random(114000)` 从 `0123456789ABCDEFGHJKLMNPQRSTUVWXYZ` 逐次采 44 个长度为 10 的字符串，前 28 个用于训练，后 16 个留出。扩容权重为 `data/models/alphadefect-a0/student-v1-32runs.pt`。NoSL 隐状态扰动验收仍待完成，本轮按教师和学生一贯的特权字段关闭配置运行。
+
+### 第一幕战斗复盘与可见战斗特征 v2（2026-11-28）
+
+复盘上一轮 16 个种子的教师轨迹。第一幕有 14 步教师继续行动而 v1 选择结束回合，其中 11 步已无能量，8 步的教师动作是使用药水，1 步是打出防御。在独立的 16 个新种子上重放 v1 的实际轨迹，逐步核对观测和合法候选。16 局的死亡前最后一步均为结束回合，且其他候选均为使用药水。让教师在原局面上只替换这一步，随后交还 v1，7 局活到下一回合，9 局仍在当回合死亡。此实验衡量单步用药的短期影响。
+
+v2 增加敌人当前显示的意图类别、攻击段数和来袭伤害估计，并读取力量、敏捷、虚弱、易伤、脆弱、Artifact、Plating 和荆棘的显示数值。局面输入汇总敌人威胁、扣除当前格挡后的伤害估计和玩家状态。指向单个敌人的动作另接收其特征。新增字段来自 `en[].it`、`p` 的白名单能力 ID 及 `pv` 的显示数值。当回合之后的招式预告、回合结算预演和内部能力层数不进入这组特征。
+
+保持 v1 的网络宽度和打分结构，复用 32 局训练、2 局验证、25 轮和训练种子 114。新增输入权重从零起步，共享部分复制相同初值，并保持批次洗牌的随机数状态一致。参数量由 101,089 增至 105,217。沿用验证交叉熵选权重。原有 16 个种子用于诊断，另用 `random.Random(114105)` 以同样的字符集和长度采 16 个新种子，用于报告独立跑局表现。
+
+| 策略 | 新种子通关 | 新种子进入第二幕 | 平均终止楼层 | 最远楼层 |
+|---|---:|---:|---:|---:|
+| AlphaDefect 教师 | 16/16 | 16/16 | 48.00 | 48 |
+| 学生 v1 | 0/16 | 0/16 | 11.75 | 17 |
+| 学生 v2 | 0/16 | 4/16 | 15.50 | 33 |
+
+新种子 48 局均正常终局。v2 在 11 个种子上走得更远，2 个持平，3 个更早结束。配对均值增加 3.75 层，按种子重采样的描述性 95% bootstrap 区间为 0.69–7.00 层。旧诊断集的配对增量为 1.75 层，区间为 −0.94–4.81 层，v2 有 1/16 局进入第二幕。验证交叉熵由 1.149 降至 1.126，v1 和 v2 分别选择第 5 轮和第 6 轮。
+
+在新种子的相同教师局面上，战斗动作一致率由 48.2% 升至 49.4%，第一幕战斗一致率由 56.0% 降至 55.4%。教师选择用药的 117 个战斗局面中，选择任意药水的次数由 3 次升至 25 次。学生独立跑局的用药次数由 5 次升至 37 次，对应 2,494 和 3,317 次决策。复盘 v2 的 16 个死亡前局面，教师仍有 11 次建议先用药。仅替换这一步后有 4 局活到下一回合。相同局面的用药选择与单步干预结果支持将用药时机作为学生局面补标的重点，两类诊断均未测量对整局通关率的因果效果。
+
+新特征验收包括比较两版初始化后的得分与随机数状态、确认 v1 权重仍可加载，以及扰动招式预告和内部能力层数后确认新编码输入不变。完整 NoSL 环境扰动仍待验收。权重与训练指标保存在 `data/models/alphadefect-a0/`。种子、配对结果和末步干预分别保存在 `data/runs/alphadefect-a0-combat/` 的 `manifest.json`、`summary.json` 和 `terminal-intervention-*.jsonl` 中。
+
+```powershell
+$scale = 'data/runs/alphadefect-a0-scale32'
+$combat = 'data/models/alphadefect-a0/student-v2-visible-combat.pt'
+& $python scripts/train_alphadefect_student.py --combat-features --train "$scale/train" `
+    --validation "$scale/validation" --vocab "$alpha/engine/catalog/vocab.txt" --out $combat
+```
+
+### 用药局面补标与等量教师示范对照（2026-11-28）
+
+用 20 个共同采集种子各跑一条 v2 自主轨迹和一条 AlphaDefect 自主轨迹。第一幕若同时允许用药和结束回合，且当前可见来袭伤害超过格挡，则进入候选集合。AlphaDefect 在符合条件的 v2 局面上提供完整动作分布。日志用 `teacher_action` 保存教师最高分动作，`a` 仍记录实际执行的 v2 动作。20 局教师轨迹均在进入第二幕后按计划停止。学生轨迹中有 3 局达到同一停止条件，其余正常死亡。
+
+按种子从两侧各随机抽取相同数量，最多每侧 64 个。教师自主轨迹有 1,744 个合格局面，学生自主轨迹有 1,377 个，最终各保留 1,009 条唯一标签。教师最高分动作是用药的样本分别为 11 条与 118 条。学生局面中有 484 步与教师建议不同，其中 42 步是教师建议用药、学生选择结束回合。两个训练分支复用原 32 局示范和同一 v2 权重，AdamW 学习率 0.0005，每条补充标签每轮抽取 4 次，候选训练 6 轮，均按原两局验证集的交叉熵选中第 1 轮。等量指保留进入训练的标签数。教师自主采集还需推理并执行其它决策。
+
+| 策略 | 新种子通关 | 进入第二幕 | 进入第三幕 | 平均终止楼层 |
+|---|---:|---:|---:|---:|
+| 原 v2 | 0/24 | 4/24 | 1/24 | 15.42 |
+| v2 加教师经过的局面 | 0/24 | 2/24 | 0/24 | 14.25 |
+| v2 加学生经过的局面 | 0/24 | 5/24 | 0/24 | 15.63 |
+
+72 局均正常终局。学生局面补标相对等量教师示范平均多走 1.38 层，按种子配对重采样的描述性 95% 区间为 −2.25–4.83 层。相对原 v2 平均多走 0.21 层，区间为 −1.83–2.13 层。这批样本还未显示稳定的楼层收益，也未观测到学生通关。
+
+另对留出种子的原 v2 轨迹标注 1,323 个合格局面，逐步复核加旁路教师前后执行动作与观测前缀一致。只用这些标签做离线评估。在教师建议用药的 208 个局面上，原 v2、教师局面微调版、学生局面微调版分别选择用药 21、14、31 次。教师分布交叉熵分别为 1.815、1.880、1.675。这些结果支持学生局面补标可以改善对用药时机的模仿。独立学生对局保留原 v2 作基线。
+
+本轮使用 `random.Random(114183)` 生成 44 个种子，前 20 个采集，后 24 个独立评估。精确种子、原始轨迹、每个种子的匹配数量和结果汇总在 `data/runs/alphadefect-a0-potion-labels/`。首批学生采集记录的推理分项含重复计时。问题已在运行脚本中修正，该分项未用于本轮比较。以下命令复现采集与训练，环境变量定义见本节前的运行示例。使用一个新的输出目录复跑，并将原 `manifest.json` 复制到该目录。
+
+```powershell
+$labels = 'data/runs/alphadefect-a0-potion-labels-repro'
+$scale = 'data/runs/alphadefect-a0-scale32'
+$v2 = 'data/models/alphadefect-a0/student-v2-visible-combat.pt'
+$manifest = Get-Content -Raw -LiteralPath "$labels/manifest.json" | ConvertFrom-Json
+foreach ($seed in $manifest.collection) {
+    & $python scripts/alphadefect_rollout.py @engineArgs --teacher $teacher `
+        --first-act-only --out "$labels/teacher-source" --seed $seed
+    if ($LASTEXITCODE) { throw "Teacher rollout failed for $seed" }
+    & $python scripts/alphadefect_rollout.py @engineArgs --student $v2 --annotate-potions $teacher `
+        --first-act-only --out "$labels/student-source" --seed $seed
+    if ($LASTEXITCODE) { throw "Student rollout failed for $seed" }
+}
+& $python scripts/match_alphadefect_potion_labels.py --data $labels
+if ($LASTEXITCODE) { throw 'Matching failed' }
+foreach ($source in @('teacher', 'student')) {
+    & $python scripts/train_alphadefect_student.py --init $v2 --train "$scale/train" `
+        --validation "$scale/validation" --vocab "$alpha/engine/catalog/vocab.txt" `
+        --extra-labels "$labels/$source-labels.jsonl" --extra-repeat 4 --learning-rate 0.0005 `
+        --epochs 6 --out "$labels/$source-extra.pt"
+    if ($LASTEXITCODE) { throw "Training failed for $source" }
+}
+```
 
 上游参考：[Spire Zero 源码（调研版本）](https://github.com/shinnku-nikaidou/spire-zero/tree/6c8599a701469d1a99d170cecb26edc4a969a685) · [上游简中设计手册](https://sts2-docs.shinnkunikaidou.workers.dev/zh-cn/)。

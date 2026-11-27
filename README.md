@@ -2,23 +2,24 @@
 
 在不读取真实抽牌顺序等隐藏信息的条件下，学习一条能独立完成《杀戮尖塔 2》整局决策的反馈策略，并研究有限预算的在线搜索能为它带来什么。
 
-**当前阶段：框架验收。** Spire Zero 已在本机完成首条无界面轨迹验收，结果见 [研究纲要](docs/research-outline.md)。仓库中的 `sts2_rl/` 仍是早期原型。
+**当前阶段：离线学生基线已验收，下一步接入在线强化学习。** 当前基线 v2 在 16 个新种子上有 4 局进入第二幕。阶段结果、架构对照和 RTX 4060 Ti 长跑安排见 [阶段总结与实验路线](docs/experiment-roadmap.md)。
 
 ## 研究路线
 
 - **把整局建模为部分可观测的决策问题。** 输入是玩家可获得的观测或历史，输出是当前合法动作；主要目标是整局通关概率，而非模仿已有决策或单场战斗赢得更漂亮。
 - **策略网络是主线。** 它是一条学出来的反馈律，应当在不调用搜索的情况下独立选动作。价值函数可以估计长期结果，但不替代策略。
 - **搜索是可选的在线规划。** 比较「策略单独运行」和「相同策略权重 + 搜索」，用同一信息边界与任务条件，区分网络自身能力与临场推演带来的增益。
-- **优先复用 Spire Zero 做数据采集。** 计划利用其无界面环境和结构化动作协议，按自己的角色、难度和种子采集整局轨迹。教师演示、学生独立行动和学生局面的教师补标均采用同一记录格式。上游策略也可作为教师候选，具体接口和可导出的标签待核实。[Spire Zero](https://github.com/shinnku-nikaidou/spire-zero)
+- **复用上游无界面环境做数据采集。** 已接入 AlphaDefect 的整局运行器和教师概率标签，教师演示与学生独立行动使用同一观察及候选格式。Spire Zero 已验证旁路查询和动作执行，PIMC 的原生组件接入仍待验证。[AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public) · [Spire Zero](https://github.com/shinnku-nikaidou/spire-zero)
 
 ## 从哪里读起
 
 | 文档 | 用途 |
 |---|---|
 | [研究纲要](docs/research-outline.md) | 研究问题、理论定义、NoSL 信息边界、可检验假设与待定事项。 |
+| [阶段总结与实验路线](docs/experiment-roadmap.md) | 已完成的实验、在线强化学习接入顺序、模型容量对照及服务器运行安排。 |
 | [AGENTS.md](AGENTS.md) | 给后续 agent 的接续说明：哪些已定、当前做什么、哪些留到以后。 |
 | [旧原型 README](docs/legacy-readme.md) | 保留旧版运行命令、环境准备、数据采集和训练说明，仅供维护原型。 |
 
 ## 旧原型
 
-现有 `sts2_rl/` 使用 STS2MCP 连接带界面的原版游戏，包含 LLM 决策、数据采集、行为克隆及 BC 热启动后的 REINFORCE。保留它作为历史原型和参考，不把旧动作日志、模型或 LLM 老师设为新路线的前置条件。旧环境的 [Mod 构建说明](docs/build_mod.md) 和 [API 参考](docs/api_reference.md) 仍单独保留。
+旧 STS2MCP 原型使用带界面的原版游戏，包含 LLM 决策、数据采集、行为克隆及 BC 热启动后的 REINFORCE。历史资料见 [Mod 构建说明](docs/build_mod.md) 和 [API 参考](docs/api_reference.md)。
