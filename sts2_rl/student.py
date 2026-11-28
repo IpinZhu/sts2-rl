@@ -21,6 +21,7 @@ GROUPS = ("deck", "hand", "drawl", "top", "disc", "exh", "rel", "pot", "en")
 POWER_NAMES = ("STRENGTH", "DEXTERITY", "WEAK", "VULNERABLE", "FRAIL", "ARTIFACT", "PLATING", "THORNS")
 CONTEXT_SIZE = 11 + len(GROUPS)
 INTENT_SIZE = 9
+DEFAULT_WIDTHS = (96, 64, 96)
 
 
 @dataclass
@@ -110,18 +111,27 @@ def collate(positions: list[Position]) -> tuple[torch.Tensor, ...]:
 
 
 class StudentPolicy(nn.Module):
-    def __init__(self, power_ids: tuple[int, ...] = ()) -> None:
+    def __init__(self, power_ids: tuple[int, ...] = (), *, widths: tuple[int, int, int] = DEFAULT_WIDTHS) -> None:
         super().__init__()
         if power_ids and (
             len(power_ids) != len(POWER_NAMES) or len(set(power_ids)) != len(power_ids)
             or any(not isinstance(power_id, int) or not 2 <= power_id < VOCAB_SIZE for power_id in power_ids)
         ):
             raise ValueError("Invalid visible combat power IDs")
+        if len(widths) != 3 or any(type(width) is not int or width < 1 for width in widths):
+            raise ValueError("Expected three positive MLP widths")
+        context_width, state_width, candidate_width = widths
         self.power_ids = power_ids
+        self.widths = widths
         self.entity = nn.Embedding(VOCAB_SIZE, 16, padding_idx=0)
         self.action = nn.Embedding(32, 8)
-        self.context = nn.Sequential(nn.Linear(CONTEXT_SIZE + len(GROUPS) * 16, 96), nn.ReLU(), nn.Linear(96, 64), nn.ReLU())
-        self.score = nn.Sequential(nn.Linear(64 + 8 + 3 * 16 + 16, 96), nn.ReLU(), nn.Linear(96, 1))
+        self.context = nn.Sequential(
+            nn.Linear(CONTEXT_SIZE + len(GROUPS) * 16, context_width), nn.ReLU(),
+            nn.Linear(context_width, state_width), nn.ReLU(),
+        )
+        self.score = nn.Sequential(
+            nn.Linear(state_width + 8 + 3 * 16 + 16, candidate_width), nn.ReLU(), nn.Linear(candidate_width, 1),
+        )
         if power_ids:
             self.context[0] = _append_inputs(self.context[0], INTENT_SIZE + len(power_ids) * 2 + 1)
             self.score[0] = _append_inputs(self.score[0], INTENT_SIZE + len(power_ids))
@@ -158,13 +168,23 @@ def _append_inputs(layer: nn.Linear, added: int) -> nn.Linear:
 
 def load_policy(path: Path, vocab_hash: str) -> StudentPolicy:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    schema = checkpoint["schema"]
-    if schema not in (SCHEMA, COMBAT_SCHEMA) or checkpoint["vocab_sha256"] != vocab_hash:
-        raise ValueError("Student checkpoint does not match the replay schema or vocabulary")
+    schema = checkpoint.get("schema")
+    if schema not in (SCHEMA, COMBAT_SCHEMA):
+        raise ValueError(
+            f"Unsupported student checkpoint schema in {path}: {schema!r}. "
+            f"Expected {SCHEMA!r} or {COMBAT_SCHEMA!r}."
+        )
+    expected_vocab = checkpoint.get("vocab_sha256")
+    if expected_vocab != vocab_hash:
+        raise ValueError(
+            f"Student checkpoint vocabulary mismatch in {path}. "
+            f"Expected vocab.txt SHA-256 {expected_vocab!r}, found {vocab_hash!r}. "
+            "Use the AlphaDefect catalog from the checkpoint's training run."
+        )
     power_ids = tuple(checkpoint["power_ids"]) if schema == COMBAT_SCHEMA else ()
     if schema == COMBAT_SCHEMA and len(power_ids) != len(POWER_NAMES):
         raise ValueError("Combat checkpoint does not provide every visible power ID")
-    model = StudentPolicy(power_ids)
+    model = StudentPolicy(power_ids, widths=tuple(checkpoint.get("widths", DEFAULT_WIDTHS)))
     model.load_state_dict(checkpoint["state"])
     return model.eval()
 

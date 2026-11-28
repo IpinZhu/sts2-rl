@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import math
 import os
@@ -21,7 +22,7 @@ from torch.distributions import Categorical
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sts2_rl.online_ppo import ActorCritic, Decision, policy_batch, update
-from sts2_rl.student import COMBAT_SCHEMA, Position, encode, load_policy, vocabulary_hash
+from sts2_rl.student import COMBAT_SCHEMA, DEFAULT_WIDTHS, Position, encode, load_policy, vocabulary_hash
 
 
 @dataclass
@@ -31,6 +32,51 @@ class Game:
     decisions: int = 0
     act: int = 0
     floor: int = 0
+    source_seed: str | None = None
+
+
+@dataclass(frozen=True)
+class Start:
+    seed: str
+    source: dict | None = None
+
+    def request(self) -> dict:
+        command = request(self.seed)
+        if self.source is not None:
+            command["act_start"] = self.source["act_start"]
+        return command
+
+    def initial_game(self, obs) -> Game:
+        act = self.source["act_start"]["Act"] if self.source is not None else 0
+        if obs.act != act:
+            raise RuntimeError(f"Expected Act {act + 1} for seed {self.seed}, received Act {obs.act + 1}")
+        return Game(self.seed, act=obs.act, floor=obs.floor,
+                    source_seed=self.source["source_seed"] if self.source is not None else None)
+
+
+def load_starts(path: Path | None, vocab: str, split: str) -> tuple[list[dict], str | None]:
+    if path is None:
+        return [], None
+    raw = path.read_bytes()
+    data = json.loads(raw)
+    expected = dict(schema="alphadefect-act-start-v1", version="v0.114.0", character="IRONCLAD",
+                    ascension=0, vocab_sha256=vocab, split=split)
+    if not isinstance(data, dict) or any(data.get(k) != val for k, val in expected.items()):
+        raise ValueError(f"Incompatible act-start file: {path}")
+    records = data.get("records")
+    if not isinstance(records, list) or not records:
+        raise ValueError(f"No act starts in {path}")
+    seeds = set()
+    for record in records:
+        seed = record.get("source_seed") if isinstance(record, dict) else None
+        if not isinstance(seed, str) or not seed or seed in seeds:
+            raise ValueError(f"Missing or duplicate act-start source seed in {path}")
+        snapshot = record.get("act_start")
+        if (not isinstance(snapshot, dict) or snapshot.get("Act") not in (1, 2)
+            or not all(isinstance(snapshot.get(k), str) and snapshot[k] for k in ("Player", "History", "Events"))):
+            raise ValueError(f"Invalid act-start snapshot for {seed} in {path}")
+        seeds.add(seed)
+    return records, hashlib.sha256(raw).hexdigest()
 
 
 def request(seed: str) -> dict:
@@ -131,7 +177,8 @@ def outcome(obs, error: str | None, decisions: int, limit: int) -> tuple[str | N
 
 
 def episode(game: Game, result: str, reason: str | None) -> dict:
-    return dict(seed=game.seed, outcome=result, reason=reason, decisions=game.decisions, act=game.act, floor=game.floor)
+    return dict(seed=game.seed, outcome=result, reason=reason, decisions=game.decisions, act=game.act, floor=game.floor,
+                start_source_seed=game.source_seed)
 
 
 def set_frame(game: Game, obs) -> None:
@@ -139,15 +186,17 @@ def set_frame(game: Game, obs) -> None:
         game.act, game.floor = obs.act, obs.floor
 
 
-def reset_games(engines: Engines, seeds: dict[int, str], power_ids, games: list[Game]) -> None:
-    for i, (obs, error) in engines.call({i: request(seed) for i, seed in seeds.items()}).items():
+def reset_games(engines: Engines, starts: dict[int, Start], power_ids, games: list[Game]) -> None:
+    for i, (obs, error) in engines.call({i: start.request() for i, start in starts.items()}).items():
+        start = starts[i]
         if error is not None or obs.done or obs.stuck:
-            raise RuntimeError(f"Engine {i} could not reset at seed {seeds[i]}: {error or 'invalid initial observation'}")
-        games[i] = Game(seeds[i], engines.project(obs, power_ids), act=obs.act, floor=obs.floor)
+            raise RuntimeError(f"Engine {i} could not reset at seed {start.seed}: {error or 'invalid initial observation'}")
+        games[i] = start.initial_game(obs)
+        games[i].position = engines.project(obs, power_ids)
 
 
 @torch.inference_mode()
-def collect(engines, games, model, args, device, counters):
+def collect(engines, games, model, args, device, counters, starts):
     parts = [[] for _ in games]
     finished, endings = [], []
     model.eval()
@@ -171,6 +220,8 @@ def collect(engines, games, model, args, device, counters):
                 engines.replace(i)
             else:
                 parts[i].append(Decision(positions[i], actions[i], logps[i], estimates[i], float(status == "won")))
+                if getattr(args, "train_act_start_every", None) and game.source_seed is not None:
+                    counters["trained_act_start_decisions"] += 1
                 if status in ("won", "lost"):
                     finished.append((parts[i], None))
                 else:
@@ -183,7 +234,7 @@ def collect(engines, games, model, args, device, counters):
                 if status == "won":
                     counters.setdefault("first_win_interaction", counters["interactions"])
                 parts[i] = []
-                resets[i] = next_seed(args, counters)
+                resets[i] = next_start(args, counters, starts)
         if resets:
             reset_games(engines, resets, model.policy.power_ids, games)
     finished.extend((part, game.position) for part, game in zip(parts, games, strict=True))
@@ -197,25 +248,29 @@ def collect(engines, games, model, args, device, counters):
     return segments, endings, len(bootstraps)
 
 
-def next_seed(args, counters) -> str:
+def next_start(args, counters, starts: list[dict]) -> Start:
     i = counters["next_seed"]
     if i >= 0x100000:
         raise RuntimeError("Training seed range exhausted")
     counters["next_seed"] += 1
-    return f"P{args.seed:04X}{i:05X}"
+    every = getattr(args, "train_act_start_every", None) or 1
+    source = starts[(i // every) % len(starts)] if starts and (i + 1) % every == 0 else None
+    return Start(f"P{args.seed:04X}{i:05X}", source)
 
 
 @torch.inference_mode()
-def evaluate(policy, args, device, seeds, name) -> dict:
+def evaluate(policy, args, device, starts: list[Start], name) -> dict:
     policy.eval()
     with Engines(args, "eval", 1) as engines:
         runs = []
-        for seed in seeds:
-            (obs, error) = engines.call({0: request(seed)})[0]
-            game = Game(seed)
+        for start in starts:
+            (obs, error) = engines.call({0: start.request()})[0]
             status, reason = outcome(obs, error, 0, args.episode_limit)
             if status is not None:
                 status, reason = "engine_failed", reason or "invalid initial observation"
+                game = Game(start.seed, source_seed=start.source["source_seed"] if start.source else None)
+            else:
+                game = start.initial_game(obs)
             while status is None:
                 position = engines.project(obs, policy.power_ids)
                 action = policy(*policy_batch([position], device)).argmax(dim=-1).item()
@@ -228,7 +283,7 @@ def evaluate(policy, args, device, seeds, name) -> dict:
             runs.append(episode(game, status, reason))
     stats = Counter(row["outcome"] for row in runs)
     complete = [row for row in runs if row["outcome"] in ("won", "lost")]
-    return dict(policy=name, planned=len(seeds), outcomes=dict(stats),
+    return dict(policy=name, planned=len(starts), outcomes=dict(stats),
                 reached_act2=sum(row["act"] >= 1 for row in runs),
                 reached_act3=sum(row["act"] >= 2 for row in runs),
                 mean_end_floor=sum(row["floor"] for row in complete) / len(complete) if complete else None, runs=runs)
@@ -254,19 +309,21 @@ def save_state(args, model, optimizer, manifest, counters, record, device):
 
 def export_policy(path, model, vocab, updates):
     blob = dict(schema=COMBAT_SCHEMA, vocab_sha256=vocab, power_ids=model.policy.power_ids,
+                widths=model.policy.widths,
                 state={k: v.detach().cpu() for k, v in model.policy.state_dict().items()}, ppo_updates=updates)
     atomic_write(path, lambda p: torch.save(blob, p))
 
 
-def evaluate_update(model, args, device, seeds, vocab, n):
-    report = args.out / "updates" / f"eval-{n:08d}.json"
+def evaluate_update(model, args, device, eval_groups, vocab, n):
     policies = args.out / "policies"
     policies.mkdir(exist_ok=True)
     snapshot = policies / f"student-{n:08d}.pt"
     if not snapshot.exists():
         export_policy(snapshot, model, vocab, n)
-    if not report.exists():
-        write_json(report, evaluate(model.policy, args, device, seeds, f"ppo_{n}"))
+    for suffix, starts in eval_groups.items():
+        report = args.out / "updates" / f"eval{suffix}-{n:08d}.json"
+        if not report.exists():
+            write_json(report, evaluate(model.policy, args, device, starts, f"ppo_{n}"))
 
 
 @contextmanager
@@ -289,6 +346,11 @@ def main() -> None:
     for name in ("upstream", "game-bin", "dotnet", "init", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--value-init", type=Path, help="Optional pretrained value head for the initial policy")
+    parser.add_argument("--train-act-starts", type=Path, help="Optional act-start snapshot pool for training")
+    parser.add_argument("--train-act-start-every", type=int,
+                        help="Start every Nth training episode from the pool (default with a pool: every episode)")
+    parser.add_argument("--eval-act-starts", type=Path, help="Independent act-start snapshot pool for additional evaluation")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--seed", type=int, default=114)
     parser.add_argument("--envs", type=int, default=4)
@@ -303,10 +365,16 @@ def main() -> None:
     parser.add_argument("--clip", type=float, default=0.2)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--entropy-weight", type=float, default=0.01)
+    parser.add_argument("--reference-kl-weight", type=float,
+                        help="Weight for KL from the frozen initial policy; 0 only logs the divergence")
     parser.add_argument("--max-hours", type=float, default=0, help="Wall clock for this invocation; 0 means no time cap")
     parser.add_argument("--eval-runs", type=int, default=16)
     parser.add_argument("--eval-every", type=int, default=5)
     args = parser.parse_args()
+    if args.train_act_start_every is not None and (args.train_act_starts is None or args.train_act_start_every < 1):
+        parser.error("--train-act-start-every requires a snapshot pool and a positive interval")
+    if args.reference_kl_weight is not None and (not math.isfinite(args.reference_kl_weight) or args.reference_kl_weight < 0):
+        parser.error("--reference-kl-weight must be finite and nonnegative")
     ints = (args.envs, args.threads, args.rollout_steps, args.updates, args.epochs, args.minibatch,
             args.episode_limit, args.eval_runs, args.eval_every)
     floats = (args.engine_timeout, args.learning_rate, args.clip, args.gae_lambda, args.entropy_weight, args.max_hours)
@@ -336,20 +404,62 @@ def train(args) -> None:
     torch.manual_seed(args.seed)
     device = torch.device(args.device)
     vocab = vocabulary_hash(upstream / "engine/catalog/vocab.txt")
+    policy = load_policy(args.init, vocab)
+    if not policy.power_ids:
+        raise ValueError("PPO requires a v2 combat-feature checkpoint")
     engine = upstream / "engine/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll"
     hashes = {k: hashlib.sha256(p.read_bytes()).hexdigest() for k, p in (("init_sha256", args.init), ("engine_sha256", engine))}
     eval_seeds = [f"E{args.seed:04X}{i:05X}" for i in range(args.eval_runs)]
+    train_starts, train_pool_hash = load_starts(args.train_act_starts, vocab, "train")
+    eval_starts, eval_pool_hash = load_starts(args.eval_act_starts, vocab, "eval")
+    full_eval = [Start(seed) for seed in eval_seeds]
+    eval_groups = {"": full_eval}
+    if eval_starts:
+        eval_groups["-act-start"] = [Start(f"L{args.seed:04X}{i:05X}", eval_starts[i % len(eval_starts)])
+                                     for i in range(args.eval_runs)]
     initial = torch.load(args.init, weights_only=True, map_location="cpu")
     reserved = set(initial.get("train_seeds", ())) | set(initial.get("validation_seeds", ()))
-    if reserved.intersection(eval_seeds) or any(seed.startswith(f"P{args.seed:04X}") for seed in reserved):
+    train_sources = {row["source_seed"] for row in train_starts}
+    eval_sources = {row["source_seed"] for row in eval_starts}
+    if eval_sources & (reserved | train_sources):
+        raise ValueError("Evaluation snapshot sources overlap the training or initialization data")
+    evaluation_seeds = {start.seed for starts in eval_groups.values() for start in starts}
+    used_sources = reserved | train_sources | eval_sources
+    if used_sources & evaluation_seeds or any(seed.startswith(f"P{args.seed:04X}") for seed in used_sources):
         raise ValueError("Generated seed ranges overlap the initialization data")
-    model = ActorCritic(load_policy(args.init, vocab)).to(device)
-    if not model.policy.power_ids:
-        raise ValueError("PPO requires a v2 combat-feature checkpoint")
+    model = ActorCritic(policy).to(device)
+    reference = None
+    if args.reference_kl_weight is not None:
+        reference = load_policy(args.init, vocab).to(device).requires_grad_(False)
+    if args.value_init is not None:
+        raw = args.value_init.read_bytes()
+        value_init = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
+        if (value_init.get("schema") != "alphadefect-value-init-v1"
+            or value_init.get("policy_sha256") != hashes["init_sha256"]
+            or value_init.get("vocab_sha256") != vocab):
+            raise ValueError("Value initialization does not match the policy checkpoint or vocabulary")
+        model.value.load_state_dict(value_init["state"])
+        if any(not torch.isfinite(param).all() for param in model.value.parameters()):
+            raise ValueError("Value initialization contains non-finite parameters")
+        hashes["value_init_sha256"] = hashlib.sha256(raw).hexdigest()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
-    config = {k: v for k, v in vars(args).items() if not isinstance(v, Path) and k not in {"resume", "max_hours", "updates"}}
+    ephemeral = {"resume", "max_hours", "updates", "train_act_starts", "eval_act_starts"}
+    if args.value_init is None:
+        ephemeral.add("value_init")
+    if args.train_act_start_every is None:
+        ephemeral.add("train_act_start_every")
+    if args.reference_kl_weight is None:
+        ephemeral.add("reference_kl_weight")
+    config = {k: v for k, v in vars(args).items() if not isinstance(v, Path) and k not in ephemeral}
     manifest = dict(schema="alphadefect-ppo-v1", version=version, vocab_sha256=vocab, observation_format=28,
                     eval_seeds=eval_seeds, **hashes, config=config)
+    if policy.widths != DEFAULT_WIDTHS:
+        manifest["policy_widths"] = list(policy.widths)
+        manifest["policy_parameter_count"] = sum(p.numel() for p in policy.parameters())
+    if train_pool_hash or eval_pool_hash:
+        manifest["act_starts"] = dict(train_sha256=train_pool_hash, eval_sha256=eval_pool_hash,
+                                     train_sources=sorted(train_sources), eval_sources=sorted(eval_sources),
+                                     eval_seeds=[start.seed for start in eval_groups.get("-act-start", [])])
     latest, history, run_manifest = args.out / "latest.pt", args.out / "updates", args.out / "manifest.json"
     history.mkdir(exist_ok=True)
     counters = Counter()
@@ -373,28 +483,31 @@ def train(args) -> None:
     if not run_manifest.exists():
         write_json(run_manifest, manifest)
 
-    baseline_path = args.out / "baseline.json"
-    if not baseline_path.exists():
-        frozen = load_policy(args.init, vocab).to(device)
-        write_json(baseline_path, evaluate(frozen, args, device, eval_seeds, "frozen_v2"))
+    for suffix, starts in eval_groups.items():
+        baseline_path = args.out / f"baseline{suffix}.json"
+        if not baseline_path.exists():
+            frozen = load_policy(args.init, vocab).to(device)
+            name = "frozen_v2" if frozen.widths == DEFAULT_WIDTHS else "frozen_init"
+            write_json(baseline_path, evaluate(frozen, args, device, starts, name))
     started = monotonic()
     if counters["updates"] < args.updates:
         games = [Game() for _ in range(args.envs)]
         with Engines(args, "train", args.envs) as engines:
-            reset_games(engines, {i: next_seed(args, counters) for i in range(args.envs)}, model.policy.power_ids, games)
+            reset_games(engines, {i: next_start(args, counters, train_starts) for i in range(args.envs)}, model.policy.power_ids, games)
             counters["active_episodes"] = args.envs
             while counters["updates"] < args.updates:
                 batch_start = monotonic()
                 if device.type == "cuda":
                     torch.cuda.reset_peak_memory_stats(device)
-                segments, endings, bootstrapped = collect(engines, games, model, args, device, counters)
+                segments, endings, bootstrapped = collect(engines, games, model, args, device, counters, train_starts)
                 collected = monotonic()
                 decisions = sum(len(part) for part, _ in segments)
                 if decisions < 2:
                     raise RuntimeError("Too few valid environment interactions for a PPO update")
                 metrics = update(model, optimizer, segments, device=device, gae_lambda=args.gae_lambda,
                                  epochs=args.epochs, minibatch=args.minibatch, clip=args.clip,
-                                 entropy_weight=args.entropy_weight)
+                                 entropy_weight=args.entropy_weight, reference=reference,
+                                 reference_kl_weight=args.reference_kl_weight or 0.0)
                 counters["updates"] += 1
                 counters["trained_decisions"] += decisions
                 n = counters["updates"]
@@ -409,11 +522,11 @@ def train(args) -> None:
                 print(json.dumps({k: v for k, v in record.items() if k != "endings"}, allow_nan=False), flush=True)
                 time_limit = args.max_hours and monotonic() - started >= args.max_hours * 3600
                 if n % args.eval_every == 0 or n == args.updates or time_limit:
-                    evaluate_update(model, args, device, eval_seeds, vocab, n)
+                    evaluate_update(model, args, device, eval_groups, vocab, n)
                 if time_limit:
                     break
     if counters["updates"]:
-        evaluate_update(model, args, device, eval_seeds, vocab, counters["updates"])
+        evaluate_update(model, args, device, eval_groups, vocab, counters["updates"])
     export_policy(args.out / "student.pt", model, vocab, counters["updates"])
 
 

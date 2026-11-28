@@ -50,10 +50,18 @@ def policy_batch(positions: list[Position], device: torch.device):
     return tuple(tensor.to(device) for tensor in collate(positions))
 
 
+def reference_kl(reference_logits, policy_logits, legal):
+    """Return KL(reference || policy) for each row over its legal actions."""
+    reference_logp = reference_logits.masked_fill(~legal, -torch.inf).log_softmax(dim=-1).masked_fill(~legal, 0)
+    policy_logp = policy_logits.masked_fill(~legal, -torch.inf).log_softmax(dim=-1).masked_fill(~legal, 0)
+    return (reference_logp.exp() * (reference_logp - policy_logp)).sum(dim=-1)
+
+
 def update(
     model: ActorCritic, optimizer: torch.optim.Optimizer,
     segments: list[tuple[list[Decision], float]], *, device: torch.device,
     gae_lambda: float, epochs: int, minibatch: int, clip: float, entropy_weight: float,
+    reference: StudentPolicy | None = None, reference_kl_weight: float = 0.0,
 ) -> dict:
     decisions = [decision for segment, _ in segments for decision in segment]
     gae = torch.tensor([a for segment, endpoint in segments for a in advantages(segment, endpoint, gae_lambda)], device=device)
@@ -62,6 +70,7 @@ def update(
     value_targets = gae + torch.tensor([d.value for d in decisions], device=device)
     normalized = (gae - gae.mean()) / (gae.std(unbiased=False) + 1e-8)
     totals = torch.zeros(5, device=device)
+    reference_total = torch.zeros((), device=device) if reference is not None else None
     batches = 0
     model.train()
     for _ in range(epochs):
@@ -77,6 +86,13 @@ def update(
             critic = (values - value_targets[indices]).square().mean()
             entropy = dist.entropy().mean()
             loss = actor + 0.5 * critic - entropy_weight * entropy
+            if reference is not None:
+                with torch.no_grad():
+                    reference_logits = reference(*batch)
+                anchor_kl = reference_kl(reference_logits, logits, batch[-1]).mean()
+                reference_total += anchor_kl.detach()
+                if reference_kl_weight:
+                    loss = loss + reference_kl_weight * anchor_kl
             if not torch.isfinite(loss):
                 raise RuntimeError("Non-finite PPO loss")
             optimizer.zero_grad(set_to_none=True)
@@ -88,5 +104,8 @@ def update(
                 clipped = ((ratio - 1).abs() > clip).float().mean()
                 totals += torch.stack((actor, critic, entropy, kl, clipped))
             batches += 1
-    return dict(zip(("policy_loss", "value_loss", "entropy", "approx_kl", "clip_fraction"),
-                    (totals / batches).tolist(), strict=True), optimizer_batches=batches)
+    metrics = dict(zip(("policy_loss", "value_loss", "entropy", "approx_kl", "clip_fraction"),
+                       (totals / batches).tolist(), strict=True), optimizer_batches=batches)
+    if reference_total is not None:
+        metrics["reference_kl"] = (reference_total / batches).item()
+    return metrics

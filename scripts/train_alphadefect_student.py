@@ -15,7 +15,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sts2_rl.student import (
-    COMBAT_SCHEMA, SCHEMA, Demonstrations, StudentPolicy, collate, load_policy, read_action_labels,
+    COMBAT_SCHEMA, DEFAULT_WIDTHS, SCHEMA, Demonstrations, StudentPolicy, collate, load_policy, read_action_labels,
     read_demonstrations, vocabulary_hash, vocabulary_power_ids,
 )
 
@@ -69,6 +69,8 @@ def main() -> int:
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--combat-features", action="store_true", help="Include visible intent and power features")
+    parser.add_argument("--widths", nargs=3, type=int, metavar=("CONTEXT", "STATE", "CANDIDATE"),
+                        help="MLP widths for the context hidden layer, state, and candidate hidden layer")
     parser.add_argument("--init", type=Path, help="Warm start from a student checkpoint")
     parser.add_argument("--extra-labels", type=Path, help="Add sparse teacher labels to the training split")
     parser.add_argument("--extra-repeat", type=int, default=1, help="Include each additional label this many times per epoch")
@@ -81,6 +83,8 @@ def main() -> int:
         parser.error("Learning rate must be finite and positive")
     if args.extra_repeat != 1 and not args.extra_labels:
         parser.error("--extra-repeat requires --extra-labels")
+    if args.widths and min(args.widths) < 1:
+        parser.error("--widths requires three positive sizes")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("--device cuda requires a CUDA or ROCm device")
     device = torch.device(args.device)
@@ -92,9 +96,11 @@ def main() -> int:
         model = load_policy(args.init, vocab_hash)
         if power_ids and power_ids != model.power_ids:
             parser.error("Initial checkpoint does not use the requested combat features")
+        if args.widths and tuple(args.widths) != model.widths:
+            parser.error("--widths must match the initial checkpoint")
         power_ids = model.power_ids
     else:
-        model = StudentPolicy(power_ids)
+        model = StudentPolicy(power_ids, widths=tuple(args.widths) if args.widths else DEFAULT_WIDTHS)
     train = read_demonstrations(args.train, vocab_hash, power_ids)
     validation = read_demonstrations(args.validation, vocab_hash, power_ids)
     if train.seeds & validation.seeds:
@@ -130,6 +136,7 @@ def main() -> int:
             torch.save({
                 "schema": COMBAT_SCHEMA if power_ids else SCHEMA,
                 "vocab_sha256": vocab_hash, "training_device": args.device, "power_ids": power_ids,
+                "widths": model.widths,
                 "state": {name: tensor.cpu() for name, tensor in model.state_dict().items()},
                 "train_seeds": sorted(train.seeds), "validation_seeds": sorted(validation.seeds),
                 "selection": record,
