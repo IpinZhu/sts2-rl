@@ -126,15 +126,20 @@ class StudentPolicy(nn.Module):
             self.context[0] = _append_inputs(self.context[0], INTENT_SIZE + len(power_ids) * 2 + 1)
             self.score[0] = _append_inputs(self.score[0], INTENT_SIZE + len(power_ids))
 
-    def forward(self, context, entities, candidates, features, legal):
+    def encode_state(self, context, entities):
         found = (entities != 0).sum(dim=2, keepdim=True).clamp_min(1)
         pooled = (self.entity(entities).sum(dim=2) / found).flatten(1)
-        state = self.context(torch.cat((context[:, :CONTEXT_SIZE], pooled, context[:, CONTEXT_SIZE:]), dim=-1))
+        return self.context(torch.cat((context[:, :CONTEXT_SIZE], pooled, context[:, CONTEXT_SIZE:]), dim=-1))
+
+    def score_actions(self, state, candidates, features, legal):
         states = state[:, None, :].expand(-1, candidates.shape[1], -1)
         action = self.action(candidates[..., 0])
         refs = self.entity(candidates[..., 1:]).flatten(2)
         scores = self.score(torch.cat((states, action, refs, features), dim=-1)).squeeze(-1)
         return scores.masked_fill(~legal, -torch.inf)
+
+    def forward(self, context, entities, candidates, features, legal):
+        return self.score_actions(self.encode_state(context, entities), candidates, features, legal)
 
     @torch.inference_mode()
     def choose(self, row: dict) -> int:

@@ -11,12 +11,12 @@
 
 ## 当前工作边界
 
-离线学生基线和一轮学生局面补标已完成。保留 v2 作为当前基线，下一阶段按实验路线接入真游戏在线强化学习，随后比较网络结构和参数量。用药补标作为已完成的数据对照。预算分配和搜索仍是候选实验方向。
+离线学生基线、学生局面补标和本机 PPO 闭环验收已完成。保留 v2 作为冻结对照，下一阶段先用服务器短测检查在线吞吐和整局正回报，再比较网络结构和参数量。用药补标作为已完成的数据对照。预算分配和搜索仍是候选实验方向。
 
 修改研究文档时，区分**已确认决策、待验证假设、上游报告与本地结果**。可以从框架角度讨论必要的接口和信息边界，但不要把尚未实现的接口写成现有功能。游戏错误、卡死或截断不能混同于正常死亡；主指标是整局通关，不是 BC 验证准确率或单场战斗胜率。
 
 ## 旧项目保留
 
-- 旧 STS2MCP/HTTP 原型含 LLM、人类轨迹记录、BC 推理/训练及 BC 热启动的 REINFORCE。`sts2_rl/student.py` 和 `scripts/alphadefect_*.py` 属于当前管线。
+- 旧 STS2MCP/HTTP 原型含 LLM、人类轨迹记录、BC 推理/训练及 BC 热启动的 REINFORCE。`sts2_rl/student.py`、`sts2_rl/online_ppo.py` 和 `scripts/*alphadefect*.py` 属于当前管线。
 - [旧 README](docs/legacy-readme.md) 和 [旧 RL 规划](docs/rl_plan.md) 仅供回顾。旧接续记录可查 `CLAUDE.md` 的 Git 历史；历史进度、路径和命令不代表新路线。[Mod 构建](docs/build_mod.md) 与 [STS2MCP API](docs/api_reference.md) 仍是旧管线参考。
 - 保留旧代码、数据、模型和现有 Python 环境，不把迁移或清理作为理论阶段任务。旧原型在 Windows 用 PowerShell、uv 和原生 ROCm；torch 是手工维护的版本，动依赖前先核对旧记录。此项目在 E: 盘曾出现 Write/Edit 截断或追加 NUL 的问题；必要时用 Bash heredoc 写完整文件，之后校验 UTF-8、NUL 和文件末尾，Python 改动另做语法检查。
