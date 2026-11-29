@@ -62,13 +62,25 @@ def update(
     segments: list[tuple[list[Decision], float]], *, device: torch.device,
     gae_lambda: float, epochs: int, minibatch: int, clip: float, entropy_weight: float,
     reference: StudentPolicy | None = None, reference_kl_weight: float = 0.0,
+    sampling_temperature: float = 1.0, advantage_min_std: float = 0.0,
 ) -> dict:
+    """Update the actor-critic on segments collected by the same behavior distribution.
+
+    ``sampling_temperature`` must match the temperature used while collecting: sampling,
+    the stored ``Decision.logp`` and the PPO ratio below all refer to the temperature-scaled
+    distribution ``softmax(logits / T)``. Reported entropy is the entropy of that same
+    behavior distribution, while ``reference_kl`` stays on the raw (temperature-1) logits
+    that greedy evaluation uses. ``advantage_min_std`` floors the advantage standard
+    deviation before normalization; 0 keeps plain normalization.
+    """
     decisions = [decision for segment, _ in segments for decision in segment]
     gae = torch.tensor([a for segment, endpoint in segments for a in advantages(segment, endpoint, gae_lambda)], device=device)
     actions = torch.tensor([d.action for d in decisions], device=device)
     old_logp = torch.tensor([d.logp for d in decisions], device=device)
-    value_targets = gae + torch.tensor([d.value for d in decisions], device=device)
-    normalized = (gae - gae.mean()) / (gae.std(unbiased=False) + 1e-8)
+    behavior_values = torch.tensor([d.value for d in decisions], device=device)
+    value_targets = gae + behavior_values
+    raw_std = gae.std(unbiased=False)
+    normalized = (gae - gae.mean()) / (torch.clamp(raw_std, min=advantage_min_std) if advantage_min_std > 0 else raw_std + 1e-8)
     totals = torch.zeros(5, device=device)
     reference_total = torch.zeros((), device=device) if reference is not None else None
     batches = 0
@@ -78,7 +90,7 @@ def update(
             batch = policy_batch([decisions[i].position for i in indices.tolist()], device)
             indices = indices.to(device)
             logits, values = model(*batch)
-            dist = Categorical(logits=logits)
+            dist = Categorical(logits=logits / sampling_temperature)
             log_ratio = dist.log_prob(actions[indices]) - old_logp[indices]
             ratio = log_ratio.exp()
             adv = normalized[indices]
@@ -108,4 +120,13 @@ def update(
                        (totals / batches).tolist(), strict=True), optimizer_batches=batches)
     if reference_total is not None:
         metrics["reference_kl"] = (reference_total / batches).item()
+    metrics.update(
+        terminal_rewards=sum(d.reward > 0 for d in decisions),
+        advantage_mean=gae.mean().item(),
+        advantage_std=raw_std.item(),
+        advantage_min_std_applied=bool(advantage_min_std > 0 and raw_std.item() < advantage_min_std),
+        value_target_mean=value_targets.mean().item(),
+        value_target_std=value_targets.std(unbiased=False).item(),
+        behavior_value_mean=behavior_values.mean().item(),
+    )
     return metrics

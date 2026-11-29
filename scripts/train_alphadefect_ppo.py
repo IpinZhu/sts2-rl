@@ -203,7 +203,7 @@ def collect(engines, games, model, args, device, counters, starts):
     for _ in range(args.rollout_steps // len(games)):
         positions = [game.position for game in games]
         logits, values = model(*policy_batch(positions, device))
-        dist = Categorical(logits=logits)
+        dist = Categorical(logits=logits / args.sampling_temperature)
         sampled = dist.sample()
         actions, logps, estimates = sampled.tolist(), dist.log_prob(sampled).tolist(), values.tolist()
         responses = engines.call({i: dict(op="step", action=action) for i, action in enumerate(actions)})
@@ -254,13 +254,20 @@ def next_start(args, counters, starts: list[dict]) -> Start:
         raise RuntimeError("Training seed range exhausted")
     counters["next_seed"] += 1
     every = getattr(args, "train_act_start_every", None) or 1
-    source = starts[(i // every) % len(starts)] if starts and (i + 1) % every == 0 else None
+    count = getattr(args, "train_act_start_count", None) or 1
+    group, offset = divmod(i, every)
+    first_snapshot = every - count
+    source = None
+    if starts and offset >= first_snapshot:
+        source = starts[(group * count + offset - first_snapshot) % len(starts)]
     return Start(f"P{args.seed:04X}{i:05X}", source)
 
 
 @torch.inference_mode()
-def evaluate(policy, args, device, starts: list[Start], name) -> dict:
+def evaluate(policy, args, device, starts: list[Start], name, *, early_policy=None) -> dict:
     policy.eval()
+    if early_policy is not None:
+        early_policy.eval()
     with Engines(args, "eval", 1) as engines:
         runs = []
         for start in starts:
@@ -272,8 +279,9 @@ def evaluate(policy, args, device, starts: list[Start], name) -> dict:
             else:
                 game = start.initial_game(obs)
             while status is None:
-                position = engines.project(obs, policy.power_ids)
-                action = policy(*policy_batch([position], device)).argmax(dim=-1).item()
+                active_policy = early_policy if early_policy is not None and obs.act < 2 else policy
+                position = engines.project(obs, active_policy.power_ids)
+                action = active_policy(*policy_batch([position], device)).argmax(dim=-1).item()
                 obs, error = engines.call({0: dict(op="step", action=action)})[0]
                 game.decisions += 1
                 status, reason = outcome(obs, error, game.decisions, args.episode_limit)
@@ -314,7 +322,7 @@ def export_policy(path, model, vocab, updates):
     atomic_write(path, lambda p: torch.save(blob, p))
 
 
-def evaluate_update(model, args, device, eval_groups, vocab, n):
+def evaluate_update(model, args, device, eval_groups, vocab, n, *, early_policy=None):
     policies = args.out / "policies"
     policies.mkdir(exist_ok=True)
     snapshot = policies / f"student-{n:08d}.pt"
@@ -323,7 +331,8 @@ def evaluate_update(model, args, device, eval_groups, vocab, n):
     for suffix, starts in eval_groups.items():
         report = args.out / "updates" / f"eval{suffix}-{n:08d}.json"
         if not report.exists():
-            write_json(report, evaluate(model.policy, args, device, starts, f"ppo_{n}"))
+            write_json(report, evaluate(model.policy, args, device, starts, f"ppo_{n}",
+                                        early_policy=early_policy))
 
 
 @contextmanager
@@ -350,7 +359,11 @@ def main() -> None:
     parser.add_argument("--train-act-starts", type=Path, help="Optional act-start snapshot pool for training")
     parser.add_argument("--train-act-start-every", type=int,
                         help="Start every Nth training episode from the pool (default with a pool: every episode)")
+    parser.add_argument("--train-act-start-count", type=int,
+                        help="Use this many snapshots at the end of each N-episode group (default: 1)")
     parser.add_argument("--eval-act-starts", type=Path, help="Independent act-start snapshot pool for additional evaluation")
+    parser.add_argument("--act3-specialist", action="store_true",
+                        help="Train from Act 3 starts and use the frozen initial policy in Acts 1 and 2 during evaluation")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--seed", type=int, default=114)
     parser.add_argument("--envs", type=int, default=4)
@@ -365,6 +378,10 @@ def main() -> None:
     parser.add_argument("--clip", type=float, default=0.2)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--entropy-weight", type=float, default=0.01)
+    parser.add_argument("--sampling-temperature", type=float, default=1.0,
+                        help="Temperature for sampling, the stored log-probs and the PPO ratio; 1.0 keeps the original behavior")
+    parser.add_argument("--advantage-min-std", type=float, default=0.0,
+                        help="Floor for the advantage standard deviation before normalization; 0 disables the floor")
     parser.add_argument("--reference-kl-weight", type=float,
                         help="Weight for KL from the frozen initial policy; 0 only logs the divergence")
     parser.add_argument("--max-hours", type=float, default=0, help="Wall clock for this invocation; 0 means no time cap")
@@ -373,6 +390,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.train_act_start_every is not None and (args.train_act_starts is None or args.train_act_start_every < 1):
         parser.error("--train-act-start-every requires a snapshot pool and a positive interval")
+    if args.train_act_start_count is not None and (args.train_act_start_every is None
+        or not 1 <= args.train_act_start_count <= args.train_act_start_every):
+        parser.error("--train-act-start-count must be between 1 and --train-act-start-every")
     if args.reference_kl_weight is not None and (not math.isfinite(args.reference_kl_weight) or args.reference_kl_weight < 0):
         parser.error("--reference-kl-weight must be finite and nonnegative")
     ints = (args.envs, args.threads, args.rollout_steps, args.updates, args.epochs, args.minibatch,
@@ -383,6 +403,10 @@ def main() -> None:
         or min(args.engine_timeout, args.learning_rate) <= 0 or not 0 < args.clip < 1
         or not 0 <= args.gae_lambda <= 1 or min(args.entropy_weight, args.max_hours) < 0):
         parser.error("Invalid training budget, seed range or PPO hyperparameters")
+    if not math.isfinite(args.sampling_temperature) or args.sampling_temperature <= 0:
+        parser.error("--sampling-temperature must be finite and positive")
+    if not math.isfinite(args.advantage_min_std) or args.advantage_min_std < 0:
+        parser.error("--advantage-min-std must be finite and nonnegative")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("PyTorch cannot find a CUDA or ROCm device")
     args.out = args.out.resolve()
@@ -412,6 +436,12 @@ def train(args) -> None:
     eval_seeds = [f"E{args.seed:04X}{i:05X}" for i in range(args.eval_runs)]
     train_starts, train_pool_hash = load_starts(args.train_act_starts, vocab, "train")
     eval_starts, eval_pool_hash = load_starts(args.eval_act_starts, vocab, "eval")
+    if args.act3_specialist and (
+        not train_starts or not eval_starts
+        or (args.train_act_start_count or 1) != (args.train_act_start_every or 1)
+        or any(row["act_start"]["Act"] != 2 for row in train_starts + eval_starts)
+    ):
+        raise ValueError("--act3-specialist requires Act 3 snapshots for every training start and the act-start evaluation")
     full_eval = [Start(seed) for seed in eval_seeds]
     eval_groups = {"": full_eval}
     if eval_starts:
@@ -429,8 +459,12 @@ def train(args) -> None:
         raise ValueError("Generated seed ranges overlap the initialization data")
     model = ActorCritic(policy).to(device)
     reference = None
-    if args.reference_kl_weight is not None:
-        reference = load_policy(args.init, vocab).to(device).requires_grad_(False)
+    frozen = None
+    if args.reference_kl_weight is not None or args.act3_specialist:
+        frozen = load_policy(args.init, vocab).to(device).requires_grad_(False)
+        if args.reference_kl_weight is not None:
+            reference = frozen
+    early_policy = frozen if args.act3_specialist else None
     if args.value_init is not None:
         raw = args.value_init.read_bytes()
         value_init = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
@@ -448,8 +482,12 @@ def train(args) -> None:
         ephemeral.add("value_init")
     if args.train_act_start_every is None:
         ephemeral.add("train_act_start_every")
+    if args.train_act_start_count is None:
+        ephemeral.add("train_act_start_count")
     if args.reference_kl_weight is None:
         ephemeral.add("reference_kl_weight")
+    if not args.act3_specialist:
+        ephemeral.add("act3_specialist")
     config = {k: v for k, v in vars(args).items() if not isinstance(v, Path) and k not in ephemeral}
     manifest = dict(schema="alphadefect-ppo-v1", version=version, vocab_sha256=vocab, observation_format=28,
                     eval_seeds=eval_seeds, **hashes, config=config)
@@ -486,7 +524,8 @@ def train(args) -> None:
     for suffix, starts in eval_groups.items():
         baseline_path = args.out / f"baseline{suffix}.json"
         if not baseline_path.exists():
-            frozen = load_policy(args.init, vocab).to(device)
+            if frozen is None:
+                frozen = load_policy(args.init, vocab).to(device)
             name = "frozen_v2" if frozen.widths == DEFAULT_WIDTHS else "frozen_init"
             write_json(baseline_path, evaluate(frozen, args, device, starts, name))
     started = monotonic()
@@ -507,7 +546,9 @@ def train(args) -> None:
                 metrics = update(model, optimizer, segments, device=device, gae_lambda=args.gae_lambda,
                                  epochs=args.epochs, minibatch=args.minibatch, clip=args.clip,
                                  entropy_weight=args.entropy_weight, reference=reference,
-                                 reference_kl_weight=args.reference_kl_weight or 0.0)
+                                 reference_kl_weight=args.reference_kl_weight or 0.0,
+                                 sampling_temperature=args.sampling_temperature,
+                                 advantage_min_std=args.advantage_min_std)
                 counters["updates"] += 1
                 counters["trained_decisions"] += decisions
                 n = counters["updates"]
@@ -522,11 +563,11 @@ def train(args) -> None:
                 print(json.dumps({k: v for k, v in record.items() if k != "endings"}, allow_nan=False), flush=True)
                 time_limit = args.max_hours and monotonic() - started >= args.max_hours * 3600
                 if n % args.eval_every == 0 or n == args.updates or time_limit:
-                    evaluate_update(model, args, device, eval_groups, vocab, n)
+                    evaluate_update(model, args, device, eval_groups, vocab, n, early_policy=early_policy)
                 if time_limit:
                     break
     if counters["updates"]:
-        evaluate_update(model, args, device, eval_groups, vocab, counters["updates"])
+        evaluate_update(model, args, device, eval_groups, vocab, counters["updates"], early_policy=early_policy)
     export_policy(args.out / "student.pt", model, vocab, counters["updates"])
 
 
