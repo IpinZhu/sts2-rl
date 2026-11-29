@@ -10,6 +10,7 @@ data/models/
 *.pt
 *.ckpt
 *.jsonl
+*.bundle
 
 # 第三方依赖/安装包
 librocdxg/
