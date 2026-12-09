@@ -33,6 +33,7 @@ class Game:
     act: int = 0
     floor: int = 0
     source_seed: str | None = None
+    in_combat: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,8 @@ class Start:
         if obs.act != act:
             raise RuntimeError(f"Expected Act {act + 1} for seed {self.seed}, received Act {obs.act + 1}")
         return Game(self.seed, act=obs.act, floor=obs.floor,
-                    source_seed=self.source["source_seed"] if self.source is not None else None)
+                    source_seed=self.source["source_seed"] if self.source is not None else None,
+                    in_combat=bool(obs.in_combat))
 
 
 def load_starts(path: Path | None, vocab: str, split: str) -> tuple[list[dict], str | None]:
@@ -184,6 +186,7 @@ def episode(game: Game, result: str, reason: str | None) -> dict:
 def set_frame(game: Game, obs) -> None:
     if obs is not None:
         game.act, game.floor = obs.act, obs.floor
+        game.in_combat = bool(obs.in_combat)
 
 
 def reset_games(engines: Engines, starts: dict[int, Start], power_ids, games: list[Game]) -> None:
@@ -210,6 +213,7 @@ def collect(engines, games, model, args, device, counters, starts):
         resets = {}
         for i, (obs, error) in responses.items():
             game = games[i]
+            in_combat = game.in_combat  # label the decision before its action, not the resulting frame
             counters["interactions"] += 1
             game.decisions += 1
             status, reason = outcome(obs, error, game.decisions, args.episode_limit)
@@ -219,7 +223,7 @@ def collect(engines, games, model, args, device, counters, starts):
                 finished.append((parts[i], positions[i]))
                 engines.replace(i)
             else:
-                parts[i].append(Decision(positions[i], actions[i], logps[i], estimates[i], float(status == "won")))
+                parts[i].append(Decision(positions[i], actions[i], logps[i], estimates[i], float(status == "won"), in_combat))
                 if getattr(args, "train_act_start_every", None) and game.source_seed is not None:
                     counters["trained_act_start_decisions"] += 1
                 if status in ("won", "lost"):
@@ -377,6 +381,14 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--clip", type=float, default=0.2)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
+    parser.add_argument("--strategic-gae-lambda", type=float,
+                        help="Compute noncombat GAE on the compressed strategic timeline; omitted keeps ordinary GAE")
+    parser.add_argument("--separate-advantage-normalization", action="store_true",
+                        help="Normalize combat and noncombat advantages separately")
+    parser.add_argument("--teacher-replay", type=Path, help="Completed public teacher-guidance training corpus")
+    parser.add_argument("--teacher-weight", type=float, help="Auxiliary teacher replay cross-entropy weight")
+    parser.add_argument("--teacher-weight-end", type=float, help="Final weight after linear decay")
+    parser.add_argument("--teacher-decay-updates", type=int, help="Fixed decay horizon (independent of resume target)")
     parser.add_argument("--entropy-weight", type=float, default=0.01)
     parser.add_argument("--sampling-temperature", type=float, default=1.0,
                         help="Temperature for sampling, the stored log-probs and the PPO ratio; 1.0 keeps the original behavior")
@@ -407,6 +419,17 @@ def main() -> None:
         parser.error("--sampling-temperature must be finite and positive")
     if not math.isfinite(args.advantage_min_std) or args.advantage_min_std < 0:
         parser.error("--advantage-min-std must be finite and nonnegative")
+    if args.strategic_gae_lambda is not None and not 0 <= args.strategic_gae_lambda <= 1:
+        parser.error("--strategic-gae-lambda must be between 0 and 1")
+    if (args.teacher_replay is None) != (args.teacher_weight is None):
+        parser.error("--teacher-replay and --teacher-weight must be supplied together")
+    if (args.teacher_weight_end is None) != (args.teacher_decay_updates is None):
+        parser.error("Supply both --teacher-weight-end and --teacher-decay-updates")
+    if args.teacher_weight is not None and (not math.isfinite(args.teacher_weight) or args.teacher_weight < 0):
+        parser.error("--teacher-weight must be finite and nonnegative")
+    if args.teacher_weight_end is not None and (args.teacher_weight is None or not math.isfinite(args.teacher_weight_end)
+        or not 0 <= args.teacher_weight_end <= args.teacher_weight or args.teacher_decay_updates < 2):
+        parser.error("Use a nonincreasing teacher weight and decay horizon of at least two updates")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("PyTorch cannot find a CUDA or ROCm device")
     args.out = args.out.resolve()
@@ -449,6 +472,14 @@ def train(args) -> None:
                                      for i in range(args.eval_runs)]
     initial = torch.load(args.init, weights_only=True, map_location="cpu")
     reserved = set(initial.get("train_seeds", ())) | set(initial.get("validation_seeds", ()))
+    teacher_replay = None
+    if args.teacher_replay is not None:
+        from sts2_rl.teacher_replay import load_teacher_replay
+
+        teacher_replay, replay_hash, replay_seeds = load_teacher_replay(
+            args.teacher_replay.resolve(strict=True), vocab, hashes["engine_sha256"], policy.power_ids)
+        hashes["teacher_replay_sha256"] = replay_hash
+        reserved.update(replay_seeds)
     train_sources = {row["source_seed"] for row in train_starts}
     eval_sources = {row["source_seed"] for row in eval_starts}
     if eval_sources & (reserved | train_sources):
@@ -488,6 +519,13 @@ def train(args) -> None:
         ephemeral.add("reference_kl_weight")
     if not args.act3_specialist:
         ephemeral.add("act3_specialist")
+    if args.strategic_gae_lambda is None:
+        ephemeral.add("strategic_gae_lambda")
+    if not args.separate_advantage_normalization:
+        ephemeral.add("separate_advantage_normalization")
+    for name in ("teacher_replay", "teacher_weight", "teacher_weight_end", "teacher_decay_updates"):
+        if getattr(args, name) is None:
+            ephemeral.add(name)
     config = {k: v for k, v in vars(args).items() if not isinstance(v, Path) and k not in ephemeral}
     manifest = dict(schema="alphadefect-ppo-v1", version=version, vocab_sha256=vocab, observation_format=28,
                     eval_seeds=eval_seeds, **hashes, config=config)
@@ -543,12 +581,19 @@ def train(args) -> None:
                 decisions = sum(len(part) for part, _ in segments)
                 if decisions < 2:
                     raise RuntimeError("Too few valid environment interactions for a PPO update")
+                teacher_weight = args.teacher_weight or 0.0
+                if args.teacher_weight_end is not None:
+                    progress = min(1.0, counters["updates"] / (args.teacher_decay_updates - 1))
+                    teacher_weight += progress * (args.teacher_weight_end - teacher_weight)
                 metrics = update(model, optimizer, segments, device=device, gae_lambda=args.gae_lambda,
                                  epochs=args.epochs, minibatch=args.minibatch, clip=args.clip,
                                  entropy_weight=args.entropy_weight, reference=reference,
                                  reference_kl_weight=args.reference_kl_weight or 0.0,
                                  sampling_temperature=args.sampling_temperature,
-                                 advantage_min_std=args.advantage_min_std)
+                                 advantage_min_std=args.advantage_min_std,
+                                 strategic_gae_lambda=args.strategic_gae_lambda,
+                                 separate_advantage_normalization=args.separate_advantage_normalization,
+                                 teacher_replay=teacher_replay, teacher_weight=teacher_weight)
                 counters["updates"] += 1
                 counters["trained_decisions"] += decisions
                 n = counters["updates"]

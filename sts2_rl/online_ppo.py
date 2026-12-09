@@ -31,6 +31,7 @@ class Decision:
     logp: float
     value: float
     reward: float
+    in_combat: bool | None = None
 
 
 def advantages(decisions: list[Decision], bootstrap: float, gae_lambda: float) -> list[float]:
@@ -44,6 +45,47 @@ def advantages(decisions: list[Decision], bootstrap: float, gae_lambda: float) -
         output.append(trace)
         next_value = decision.value
     return output[::-1]
+
+
+def dual_clock_advantages(decisions: list[Decision], bootstrap: float, gae_lambda: float,
+                          strategic_lambda: float) -> list[float]:
+    """Keep combat GAE unchanged; replace noncombat GAE on its compressed timeline.
+
+    Gamma is one, so rewards between strategic decisions add without discounting.
+    The last strategic transition ends at the supplied segment endpoint (which may
+    be inside combat). It bootstraps there, not at an invented terminal state.
+    A segment never crosses a reset; no rewards or traces leak between episodes.
+    """
+    if any(d.in_combat is None for d in decisions):
+        raise ValueError("Dual-clock GAE needs a decision category for every sample")
+    output = advantages(decisions, bootstrap, gae_lambda)
+    next_value, trace, rewards = bootstrap, 0.0, 0.0
+    for i in range(len(decisions) - 1, -1, -1):
+        decision = decisions[i]
+        rewards += decision.reward
+        if not decision.in_combat:
+            delta = rewards + next_value - decision.value
+            trace = delta + strategic_lambda * trace
+            output[i] = trace
+            next_value, rewards = decision.value, 0.0
+    return output
+
+
+def normalize_advantages(gae, groups, min_std):
+    """Normalize globally or within each nonempty decision category."""
+    if groups is None:
+        std = gae.std(unbiased=False)
+        divisor = torch.clamp(std, min=min_std) if min_std > 0 else std + 1e-8
+        return (gae - gae.mean()) / divisor
+    normalized = torch.empty_like(gae)
+    for mask in (groups, ~groups):
+        selected = gae[mask]
+        if selected.numel() == 0:
+            continue
+        std = selected.std(unbiased=False)
+        divisor = std.clamp_min(min_std) if min_std > 0 else std + 1e-8
+        normalized[mask] = (selected - selected.mean()) / divisor
+    return normalized
 
 
 def policy_batch(positions: list[Position], device: torch.device):
@@ -63,6 +105,8 @@ def update(
     gae_lambda: float, epochs: int, minibatch: int, clip: float, entropy_weight: float,
     reference: StudentPolicy | None = None, reference_kl_weight: float = 0.0,
     sampling_temperature: float = 1.0, advantage_min_std: float = 0.0,
+    strategic_gae_lambda: float | None = None, separate_advantage_normalization: bool = False,
+    teacher_replay=None, teacher_weight: float = 0.0,
 ) -> dict:
     """Update the actor-critic on segments collected by the same behavior distribution.
 
@@ -74,15 +118,24 @@ def update(
     deviation before normalization; 0 keeps plain normalization.
     """
     decisions = [decision for segment, _ in segments for decision in segment]
-    gae = torch.tensor([a for segment, endpoint in segments for a in advantages(segment, endpoint, gae_lambda)], device=device)
+    groups = None
+    if strategic_gae_lambda is not None or separate_advantage_normalization:
+        if any(d.in_combat is None for d in decisions):
+            raise ValueError("Decision categories are required by the selected PPO options")
+        groups = torch.tensor([d.in_combat for d in decisions], dtype=torch.bool, device=device)
+    gae = torch.tensor([a for segment, endpoint in segments for a in (
+        advantages(segment, endpoint, gae_lambda) if strategic_gae_lambda is None else
+        dual_clock_advantages(segment, endpoint, gae_lambda, strategic_gae_lambda)
+    )], device=device)
     actions = torch.tensor([d.action for d in decisions], device=device)
     old_logp = torch.tensor([d.logp for d in decisions], device=device)
     behavior_values = torch.tensor([d.value for d in decisions], device=device)
     value_targets = gae + behavior_values
     raw_std = gae.std(unbiased=False)
-    normalized = (gae - gae.mean()) / (torch.clamp(raw_std, min=advantage_min_std) if advantage_min_std > 0 else raw_std + 1e-8)
+    normalized = normalize_advantages(gae, groups if separate_advantage_normalization else None, advantage_min_std)
     totals = torch.zeros(5, device=device)
     reference_total = torch.zeros((), device=device) if reference is not None else None
+    teacher_total = torch.zeros((), device=device) if teacher_replay is not None and teacher_weight > 0 else None
     batches = 0
     model.train()
     for _ in range(epochs):
@@ -105,6 +158,10 @@ def update(
                 reference_total += anchor_kl.detach()
                 if reference_kl_weight:
                     loss = loss + reference_kl_weight * anchor_kl
+            if teacher_total is not None:
+                teacher_loss = teacher_replay.loss(model.policy, device)
+                teacher_total += teacher_loss.detach()
+                loss = loss + teacher_weight * teacher_loss
             if not torch.isfinite(loss):
                 raise RuntimeError("Non-finite PPO loss")
             optimizer.zero_grad(set_to_none=True)
@@ -120,6 +177,9 @@ def update(
                        (totals / batches).tolist(), strict=True), optimizer_batches=batches)
     if reference_total is not None:
         metrics["reference_kl"] = (reference_total / batches).item()
+    if teacher_replay is not None:
+        metrics["teacher_weight"] = teacher_weight
+        metrics["teacher_replay_ce"] = (teacher_total / batches).item() if teacher_total is not None else None
     metrics.update(
         terminal_rewards=sum(d.reward > 0 for d in decisions),
         advantage_mean=gae.mean().item(),
@@ -129,4 +189,20 @@ def update(
         value_target_std=value_targets.std(unbiased=False).item(),
         behavior_value_mean=behavior_values.mean().item(),
     )
+    if groups is not None:
+        metrics["decision_advantages"] = {}
+        for name, mask in (("combat", groups), ("noncombat", ~groups)):
+            raw = gae[mask]
+            metrics["decision_advantages"][name] = dict(
+                samples=raw.numel(),
+                mean=raw.mean().item() if raw.numel() else None,
+                std=raw.std(unbiased=False).item() if raw.numel() else None,
+                normalized_std=normalized[mask].std(unbiased=False).item() if raw.numel() else None,
+                min_std_applied=bool(advantage_min_std > 0 and raw.numel() and raw.std(unbiased=False).item() < advantage_min_std)
+                if separate_advantage_normalization else None,
+            )
+        if separate_advantage_normalization:
+            metrics["advantage_min_std_applied"] = any(
+                row["min_std_applied"] for row in metrics["decision_advantages"].values()
+            )
     return metrics

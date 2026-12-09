@@ -1,0 +1,141 @@
+param(
+    [ValidateSet('Launch','Preflight','Status','Package','History')]
+    [string]$Mode='Launch',
+    [ValidateRange(1,24)][int]$MaxHours=6,
+    [switch]$Password
+)
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$action=if($Mode -eq 'Package'){'Launch'}else{$Mode}
+$driverPath=Join-Path $PSScriptRoot 'study_entity_ar10.py'
+$hash=(Get-FileHash -LiteralPath $driverPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$blob=[Convert]::ToBase64String([IO.File]::ReadAllBytes($driverPath))
+$target='user@server.example'
+$options=@('-T','-p','22','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=12')
+if($Password){
+    $options+=@('-o','BatchMode=no','-o','PubkeyAuthentication=no','-o','PreferredAuthentications=keyboard-interactive,password')
+}else{
+    $options+=@('-i',(Join-Path $env:USERPROFILE '.ssh/id_ed25519'),'-o','IdentitiesOnly=yes','-o','BatchMode=yes')
+}
+$source=@'
+import base64, fcntl, hashlib, json, os, subprocess, sys, time
+from pathlib import Path
+from collections import deque
+
+home=Path.home()
+base=home/"Desktop/sts2-rl/data/runs/ppo-picker-6h-20261129"
+action="__ACTION__"
+job=base/"entity-confirm-ar10-v1"
+ar1=base/"entity-architecture-ar1-v1/run"
+ar3=base/"entity-dagger-ar3-v4/run"
+ar4=base/"entity-dagger-confirm-ar4-v1/run"
+ar5=base/"entity-dagger-ar5-v1/run"
+ar6=base/"entity-dagger-confirm-ar6-v1/run"
+ar7d=base/"entity-dagger-ar7-v1/run"
+ar7p=base/"entity-ppo-ar7-v1/run"
+ar8c=base/"entity-confirm-ar8-v1/run"
+ar8d=base/"entity-diagnose-ar8-v1/run"
+low=base/"entity-low-ar9-v1/run"
+high=base/"entity-high-ar9-v1/run"
+python=home/"Desktop/sts2-rl/.venv-ppo/bin/python"
+ar9c=base/"entity-compare-ar9-v1/run"
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+def active(root):
+    path=root/"worker.lock"
+    if not path.exists(): return False
+    with path.open("a+b") as f:
+        try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: return True
+    return False
+
+def tail(path,n=28):
+    if path.exists():
+        with path.open(encoding="utf-8",errors="replace") as f:
+            print("".join(deque(f,maxlen=n)),end="")
+
+if action=="History":
+    for arm,root in (("L1",low),("H1",high)):
+        history=read(root/"training-history.json")["updates"]
+        compact=[{k:v for k,v in row.items() if k!="runs"} for row in history]
+        print(arm,json.dumps(compact,indent=2))
+    sys.exit(0)
+
+if action=="Status":
+    print("AR10"+(" running" if active(job) else " inactive"))
+    for p in (job/"run/progress.json",):
+        if p.exists(): print(str(p.relative_to(job)),p.read_text())
+    if (job/"run/summary.json").exists(): print((job/"run/summary.json").read_text())
+    else: tail(job/"run.log")
+    sys.exit(0)
+
+if any(active(p.parent) for p in (ar1,ar3,ar4,ar5,ar6,ar7d,ar7p,ar8c,ar8d,low,high)):
+    raise RuntimeError("Prior source experiment still active")
+if any(read(root/"summary.json")["status"]!="complete" for root in (ar6,ar7d,ar7p,ar8c,ar8d,low,high,ar9c)):
+    raise RuntimeError("Prior experiments must be complete")
+manifest=read(ar1/"manifest.json")
+payload=None
+for candidate in sorted(ar1.parent.glob("payload-*")):
+    if all((candidate/n).is_file() and digest(candidate/n)==h for n,h in manifest["code_hashes"].items()):
+        if subprocess.run(["sha256sum","--check","--strict","--status","SHA256SUMS"],cwd=candidate).returncode==0:
+            payload=candidate
+            break
+if payload is None: raise RuntimeError("Verified AR1 payload not found")
+blob=base64.b64decode("__DRIVER__",validate=True)
+compile(blob,"<AR10>","exec")
+sha=hashlib.sha256(blob).hexdigest()
+if sha!="__HASH__": raise RuntimeError("AR10 payload digest mismatch")
+job.mkdir(parents=True,exist_ok=True)
+with (job/"launch.lock").open("a+b") as guard:
+    fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if active(job):
+        print("AR10 already running"); sys.exit(0)
+    if action=="Launch" and (job/"run/summary.json").exists():
+        print((job/"run/summary.json").read_text()); sys.exit(0)
+    driver=job/f"driver-{sha}.py"
+    if driver.exists():
+        if digest(driver)!=sha: raise RuntimeError("Existing driver mismatch")
+    else:
+        tmp=driver.with_suffix(".partial")
+        tmp.write_bytes(blob)
+        tmp.replace(driver)
+    argv=[str(python),"-u",str(driver),
+          "--source",str(ar1),"--dagger-source",str(ar3),"--replication-source",str(ar4),
+          "--ar5-source",str(ar5),"--ar6-source",str(ar6),
+          "--ar7-dagger",str(ar7d),"--ar7-ppo",str(ar7p),
+          "--ar8-confirm",str(ar8c),"--ar8-diagnose",str(ar8d),
+          "--low-source",str(low),"--high-source",str(high),"--ar9-compare",str(ar9c),
+          "--payload",str(payload),"--upstream",str(home/"game-bin/game-v0.114.0"),
+          "--game-bin",str(home/"game-bin/game-bin"),"--dotnet",str(home/".dotnet/dotnet"),
+          "--out",str(job/"run"),"--max-hours","__HOURS__"]
+    env=dict(os.environ,PYTHONPATH=str(payload),OMP_NUM_THREADS="2",MKL_NUM_THREADS="2")
+    if action=="Preflight":
+        sys.exit(subprocess.run(argv+["--preflight"],cwd=payload,env=env).returncode)
+    with (job/"run.log").open("ab") as log:
+        p=subprocess.Popen(["flock","-n",str(job/"worker.lock")]+argv,cwd=payload,env=env,
+                           stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
+                           start_new_session=True,close_fds=True)
+    (job/"worker.pid").write_text(f"{p.pid}\n")
+    print(f"AR10 launched, PID={p.pid}, driver_sha256={sha}",flush=True)
+    for _ in range(15):
+        if p.poll() is not None:
+            tail(job/"run.log",45); sys.exit(p.returncode)
+        if (job/"run/manifest.json").exists() and active(job): break
+        time.sleep(1)
+    print("AR10 initialization/evaluation is in progress. Use Status.",flush=True)
+'@
+$source=$source.Replace('__ACTION__',$action).
+    Replace('__DRIVER__',$blob).Replace('__HASH__',$hash).Replace('__HOURS__',[string]$MaxHours)
+if($source -match '__[A-Z_]+__'){throw 'Unresolved launch placeholder.'}
+$folder=Join-Path $repo 'data/runs/ppo-picker-6h-20261129'
+$file=Join-Path $folder "entity-confirm-ar10-launch.py"
+[IO.File]::WriteAllText($file,($source -replace "`r`n","`n")+"`n",[Text.UTF8Encoding]::new($false))
+Write-Host "Prepared: $file"
+if($Mode -like '*Package'){return}
+$source | & ssh @options $target "~/Desktop/sts2-rl/.venv-ppo/bin/python -u -"
+if($LASTEXITCODE -ne 0){throw "AR10 $Mode failed ($LASTEXITCODE). Prior experiment files are preserved."}

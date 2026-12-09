@@ -1,0 +1,162 @@
+param(
+    [ValidateSet('Confirm','ConfirmPreflight','ConfirmStatus','ConfirmPackage','Diagnose','DiagnosePreflight','DiagnoseStatus','DiagnosePackage','History')]
+    [string]$Mode='Confirm',
+    [ValidateRange(1,24)][int]$MaxHours=6,
+    [switch]$Password,
+    [switch]$AllowParallel
+)
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$phase=if($Mode -like 'Diagnose*' -or $Mode -eq 'History'){'diagnose'}else{'confirm'}
+$action=if($Mode -eq 'History'){'History'}elseif($Mode -like '*Status'){'Status'}elseif($Mode -like '*Preflight'){'Preflight'}else{'Launch'}
+$driverPath=Join-Path $PSScriptRoot 'study_entity_ar8.py'
+$hash=(Get-FileHash -LiteralPath $driverPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$blob=[Convert]::ToBase64String([IO.File]::ReadAllBytes($driverPath))
+$target='user@server.example'
+$options=@('-T','-p','22','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=12')
+if($Password){
+    $options+=@('-o','BatchMode=no','-o','PubkeyAuthentication=no','-o','PreferredAuthentications=keyboard-interactive,password')
+}else{
+    $options+=@('-i',(Join-Path $env:USERPROFILE '.ssh/id_ed25519'),'-o','IdentitiesOnly=yes','-o','BatchMode=yes')
+}
+$source=@'
+import base64, fcntl, hashlib, json, os, subprocess, sys, time
+from pathlib import Path
+from collections import deque
+
+home=Path.home()
+base=home/"Desktop/sts2-rl/data/runs/ppo-picker-6h-20261129"
+phase="__PHASE__"
+action="__ACTION__"
+allow_parallel="__PARALLEL__"=="yes"
+job=base/("entity-"+phase+"-ar8-v1")
+ar1=base/"entity-architecture-ar1-v1/run"
+ar3=base/"entity-dagger-ar3-v4/run"
+ar4=base/"entity-dagger-confirm-ar4-v1/run"
+ar5=base/"entity-dagger-ar5-v1/run"
+ar6=base/"entity-dagger-confirm-ar6-v1/run"
+ar7d=base/"entity-dagger-ar7-v1/run"
+ar7p=base/"entity-ppo-ar7-v1/run"
+python=home/"Desktop/sts2-rl/.venv-ppo/bin/python"
+other=base/("entity-"+("diagnose" if phase=="confirm" else "confirm")+"-ar8-v1")
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+def active(root):
+    path=root/"worker.lock"
+    if not path.exists(): return False
+    with path.open("a+b") as f:
+        try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: return True
+    return False
+
+def tail(path,n=28):
+    if path.exists():
+        with path.open(encoding="utf-8",errors="replace") as f:
+            print("".join(deque(f,maxlen=n)),end="")
+
+def parallel_resource_check():
+    # Snapshots only; later collection/fitting phases can consume more memory.
+    # Keep a conservative minimum of RAM and GPU memory before opting in.
+    available=next(int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()
+                   if line.startswith("MemAvailable:"))
+    free_vram=subprocess.check_output(["nvidia-smi","--query-gpu=memory.free",
+                                      "--format=csv,noheader,nounits"],text=True,timeout=10)
+    free_mib=int(free_vram.strip().splitlines()[0])
+    print(f"Parallel launch resource check: RAM available={available/1048576:.2f} GiB, GPU free={free_mib} MiB",flush=True)
+    if available < 4*1024*1024 or free_mib < 3072:
+        raise RuntimeError("Insufficient memory headroom for a second AR8 job; wait for the first job")
+
+if action=="History":
+    report=read(ar7p/"summary.json")
+    if report["status"]!="complete": raise RuntimeError("AR7 PPO incomplete")
+    history=read(ar7p/"training-history.json")["updates"]
+    print(json.dumps([dict(update=r["update"],critic_only=r["critic_only"],outcomes=r["outcomes"],
+        decisions=r["decisions"],trained_decisions=r["trained_decisions"],**r["metrics"]) for r in history],indent=2))
+    sys.exit(0)
+
+if action=="Status":
+    print("AR8 "+phase+(" running" if active(job) else " inactive"))
+    for p in (job/"run/progress.json",):
+        if p.exists(): print(str(p.relative_to(job)),p.read_text())
+    if (job/"run/summary.json").exists(): print((job/"run/summary.json").read_text())
+    else: tail(job/"run.log")
+    sys.exit(0)
+
+if any(active(p.parent) for p in (ar1,ar3,ar4,ar5,ar6,ar7d,ar7p)):
+    raise RuntimeError("Prior source experiment still active")
+if active(other) and not allow_parallel:
+    raise RuntimeError("Other AR8 branch still running; use -AllowParallel to opt in after checking resources")
+if any(read(source/"summary.json")["status"]!="complete" for source in (ar6,ar7d,ar7p)):
+    raise RuntimeError("AR6 and both AR7 branches must be complete")
+manifest=read(ar1/"manifest.json")
+payload=None
+for candidate in sorted(ar1.parent.glob("payload-*")):
+    if all((candidate/n).is_file() and digest(candidate/n)==h for n,h in manifest["code_hashes"].items()):
+        if subprocess.run(["sha256sum","--check","--strict","--status","SHA256SUMS"],cwd=candidate).returncode==0:
+            payload=candidate
+            break
+if payload is None: raise RuntimeError("Verified AR1 payload not found")
+blob=base64.b64decode("__DRIVER__",validate=True)
+compile(blob,"<AR8>","exec")
+sha=hashlib.sha256(blob).hexdigest()
+if sha!="__HASH__": raise RuntimeError("AR8 payload digest mismatch")
+job.mkdir(parents=True,exist_ok=True)
+with (job/"launch.lock").open("a+b") as guard:
+    fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if active(job):
+        print("AR8 already running"); sys.exit(0)
+    if action=="Launch" and (job/"run/summary.json").exists():
+        print((job/"run/summary.json").read_text()); sys.exit(0)
+    if active(other):
+        if not allow_parallel:
+            raise RuntimeError("Other AR8 branch still running; use -AllowParallel to opt in")
+        parallel_resource_check()
+    driver=job/f"driver-{sha}.py"
+    if driver.exists():
+        if digest(driver)!=sha: raise RuntimeError("Existing driver mismatch")
+    else:
+        tmp=driver.with_suffix(".partial")
+        tmp.write_bytes(blob)
+        tmp.replace(driver)
+    argv=[str(python),"-u",str(driver),"--mode",phase,
+          "--source",str(ar1),"--dagger-source",str(ar3),"--replication-source",str(ar4),
+          "--ar5-source",str(ar5),"--ar6-source",str(ar6),
+          "--ar7-dagger",str(ar7d),"--ar7-ppo",str(ar7p),
+          "--payload",str(payload),"--upstream",str(home/"game-bin/game-v0.114.0"),
+          "--game-bin",str(home/"game-bin/game-bin"),"--dotnet",str(home/".dotnet/dotnet"),
+          "--out",str(job/"run"),"--max-hours","__HOURS__"]
+    env=dict(os.environ,PYTHONPATH=str(payload),OMP_NUM_THREADS="2",MKL_NUM_THREADS="2")
+    # Only an explicit opt-in bypasses the inter-branch lock. The per-job
+    # worker/launch locks and the frozen driver are unchanged.
+    shared=[] if allow_parallel else ["flock","-n",str(base/"entity-ar8-gpu.lock")]
+    if action=="Preflight":
+        sys.exit(subprocess.run(shared+argv+["--preflight"],cwd=payload,env=env).returncode)
+    with (job/"run.log").open("ab") as log:
+        p=subprocess.Popen(shared+["flock","-n",str(job/"worker.lock")]+argv,cwd=payload,env=env,
+                           stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
+                           start_new_session=True,close_fds=True)
+    (job/"worker.pid").write_text(f"{p.pid}\n")
+    print(f"AR8 {phase} launched, PID={p.pid}, driver_sha256={sha}",flush=True)
+    for _ in range(15):
+        if p.poll() is not None:
+            tail(job/"run.log",45); sys.exit(p.returncode)
+        if (job/"run/manifest.json").exists() and active(job): break
+        time.sleep(1)
+    print("AR8 initialization/evaluation is in progress. Use Status.",flush=True)
+'@
+$source=$source.Replace('__PHASE__',$phase).Replace('__ACTION__',$action).
+    Replace('__PARALLEL__',$(if($AllowParallel){'yes'}else{'no'})).
+    Replace('__DRIVER__',$blob).Replace('__HASH__',$hash).Replace('__HOURS__',[string]$MaxHours)
+if($source -match '__[A-Z_]+__'){throw 'Unresolved launch placeholder.'}
+$folder=Join-Path $repo 'data/runs/ppo-picker-6h-20261129'
+$file=Join-Path $folder "entity-$phase-ar8-launch.py"
+[IO.File]::WriteAllText($file,($source -replace "`r`n","`n")+"`n",[Text.UTF8Encoding]::new($false))
+Write-Host "Prepared: $file"
+if($Mode -like '*Package'){return}
+$source | & ssh @options $target "~/Desktop/sts2-rl/.venv-ppo/bin/python -u -"
+if($LASTEXITCODE -ne 0){throw "AR8 $Mode failed ($LASTEXITCODE). Prior experiment files are preserved."}
