@@ -1547,3 +1547,65 @@ AR8 两个计划规范哈希（从原回传 JSON 保留数值类型计算）：c
 # 三组 complete：
 & .\scripts\start-entity-ar11.ps1 -Mode Compare -Password
 ```
+
+### AR11 联合损失实验结果（2026-12-10，用户回传）
+
+全部 512 个 AR11E 种子均有已知终局，重复 L1 baseline 的已知终局无不一致。实际三组 actor 优化步数相同（1280），R1/J1 各 384 局、98,304 个优化样本，T1/J1 各 81,920 个 teacher replay 样本（含重复），两在线组均未跳过更新。
+
+| AR11 | L1（冻结） | R1（PPO） | T1（replay） | J1（PPO+replay） |
+|---|---:|---:|---:|---:|
+| 512 局 greedy 胜 | 219 | 240 | 237 | 241 |
+| 胜率 | 42.7734% | 46.8750% | 46.2891% | 47.0703% |
+| Act2/Act3 | 400/293 | 416/310 | 402/297 | 411/310 |
+| 平均结束楼层 | 36.9766 | 38.1484 | 37.3770 | 37.9629 |
+| 在线训练胜/局（采样策略） | — | 166/384 | — | 186/384 |
+| 在线交互 | — | 199007 | 0 | 201927 |
+
+主比较 J1−R1：78 gain/77 loss，+0.1953125 pp，exact p=1.0；J1−T1：91/87，+0.78125 pp，p=0.82216699。其余探索比较 J1−L1：82/60，+4.296875 pp，p=0.0776532；R1−L1：82/61，+4.1015625 pp，p=0.0940833；T1−L1：100/82，+3.515625 pp，p=0.2075034。三组均有相对 L1 的正点估计，但未确认提升或联合损失的额外收益；不显著也不等于证明等效。J1 在线采样胜率比 R1 高 20/384（5.21 pp），是不同演化策略的描述性指标，不是冻结策略的独立验证；不能据此把 J1 提升为已确认冠军。AR10E 与 AR11E 是不同测试集，不能直接相减。
+
+冻结 R1 `605eda6ab94efa6d288e1ecaa57530a0786b8c166063cb6cbd38b4593165eae1`、T1 `e7c38a999c5e6e40b0358825fbede2b1d9fdbbe092610c447823d2ed2f3868d7`、J1 `4b5fb01547a3b5202b8e6c9e968de1042a7daa99bca276e1877a10b1fc5fd133`、L1 `88c8079f37d2d601a78562fbe694078824c863772e8da842fba58e04f825fdc5`。AR11 原始 driver `4ab51ca8dbcedd14ea4dac626bf67c20892827a4716d9db61ae44632f2390597`。
+
+### AR12 冻结损失消融复验与历史诊断（代码已实现，待服务器验证）
+
+本地 76 项测试通过（新增 8 项，包括冻结 driver 哈希、历史预算、seed 隔离、配对区间、模拟源归档重建及权重不一致拒绝）；Python/PowerShell 语法、生成的启动 payload 和 UTF-8/NUL 校验通过。实际 AR12 driver SHA256 `360a7ab545c0e49a87e35fb3e70a8c5a93fea8a2d50a86f05a8c8c5f03ef91a1`。尚未在服务器执行。
+
+`scripts/study_entity_ar12.py`、`scripts/start-entity-ar12.ps1` 递归验证 AR1–AR11 源计划、原始引擎/词表/公共观测审计来源、数据 shard 哈希、四组冻结权重，重新合并 AR11 的每局记录并核对回传结果。核验各组最终训练状态、export 的 actor 权重、历史/样本预算和训练种子；对齐 R1/J1 每轮在线胜负、KL、clip fraction、value loss、teacher CE；T1 每 128 optimizer steps 的 CE 与 J1 actor round 对齐。训练指标仅用于描述，不以 CE 代替独立教师准确率或胜率，不把 KL 当作梯度方向冲突的证据。复验禁止更新权重、不实例化教师、不使用 AR12E 作训练或选参。新 2048 个自然开局 AR12E 种子、四组 greedy 共 8192 局，4 envs、6 小时预算到点可续跑，主比较仍为 J1−R1，关键次比较 J1−T1，其余与 L1 的比较为辅助；报告 exact paired p、未知终局界限及完整配对近似 95% 区间（未做多重校正）。审计标记继承源资格，不声称新的穷尽 NoSL 测试。只有复验提供支持时才进一步扩大训练预算；若联合收益仍不明朗，优先测量 replay 与 PPO 的分离 actor 梯度范数、cosine 和裁剪影响，再设计 teacher weight/gating 对照，不依据现有 CE/KL 直接宣称梯度冲突。
+
+```powershell
+& .\scripts\start-entity-ar12.ps1 -Mode Launch -MaxHours 6 -Password
+& .\scripts\start-entity-ar12.ps1 -Mode Status -Password
+& .\scripts\start-entity-ar12.ps1 -Mode History -Password
+```
+
+### AR12 冻结复验结果（2026-12-11，用户回传）
+
+| 2048 个 AR12E 自然开局 | L1 | R1 | T1 | J1 |
+|---|---:|---:|---:|---:|
+| 胜/负/未知 | 947/1101/0 | 942/1105/1 | 935/1113/0 | 995/1053/0 |
+| 已知终局胜率 | 46.2402% | 46.0186% | 45.6543% | 48.5840% |
+| Act2/Act3 | 1592/1180 | 1591/1170 | 1576/1190 | 1600/1219 |
+| 平均结束楼层 | 37.0981 | 37.0479 | 37.1470 | 37.6138 |
+
+预设主比较 J1−R1（2047 完整配对）355 gain/303 loss，+2.5403 pp，exact p=0.0467087，完整配对近似 95% CI [0.0860,4.9946] pp，含 R1 的一个未知终局时计划差值界限 [2.4902,2.5879] pp。关键次比较 J1−T1 379/319，+2.9297 pp，p=0.0254667，近似 CI [0.4038,5.4556] pp。J1−L1 335/287，+2.34375 pp，p=0.0594064，近似 CI [−0.0415,4.7290] pp；R1−L1 284/288，−0.1954 pp，p=0.90019；T1−L1 334/346，−0.58594 pp，p=0.67318。主比较达到名义 5% 阈值附近，次比较未经多重校正；对当前固定权重提供联合训练相对单一损失的支持，但不能宣称已证明相对原始 L1 提升、普遍协同或跨训练随机种子的稳定性。保留 J1 为下一轮起点，不再从较弱的 R1/T1 起步。AR12 的源计划、检查点及历史已由服务器 AR12 driver 校验，源审计资格继承，不是新 NoSL mutation test。
+
+训练历史：前两轮 critic-only 的 R1/J1 均 34/64 胜、无已知终局不一致，首次 actor 更新前两组第三轮也均为 17/32 胜。10 个 actor-critic rollout 批次 R1 132/320（41.25%），J1 152/320（47.50%），60 gain/40 loss，仅为不同演化采样策略的描述性指标。两组 mean actor approx KL 分别 0.00152858/0.00157489，clip fraction 0.0572632/0.0575684；最终对冻结 L1 的 anchor KL 0.00149383/0.00167609。T1/J1 平均 replay teacher CE 0.9171165/0.9264052，纯蒸馏 CE 更低却未转化为更高 greedy 胜率。现有指标不能识别 PPO 与教师梯度的方向冲突；下一步直接测量而不从损失标量反推方向。
+
+### AR13 梯度冲突诊断与投影消融（代码已实现，待服务器实跑）
+
+`scripts/study_entity_ar13.py` 和 `scripts/start-entity-ar13.ps1` 验证 AR12 的完整配对回传、重新汇总 AR12 每局评估记录、递归验证 AR1–AR11 的原始权重和 replay corpus。两个分支均以冻结 J1 为初始 policy 和 anchor，重新初始化相同 detached critic/AdamW；使用相同 AR11 公共 replay corpus、固定 2:1:1 配额、避开旧逻辑 replay index（offset=1280）但允许同一缓存样本再次抽取，不宣称独立 teacher 样本。沿用 AR11 的 12 更新（前 2 critic-only）、每轮 32 局、8192 on-policy 决策、batch64、1 epoch、temperature=.20、actor LR=1e-5、critic LR=3e-4、clip=.1、entropy=.001、anchor KL=.5、每步 teacher CE 权重 .2、global grad norm=.5；总计划在线 384 局、98304 优化样本、1280 actor optimizer steps、81920 teacher 样本/分支。若 actor 批次全胜/全败则明确失败而非悄悄改变优化预算。未知终局不按负样本。训练种子 AR13PT，测试种子 AR13E 1024 个，两分支独立目录，禁止改写源实验。6 小时预算到点可续跑，逐更新保存权重/optimizer/history，未完成更新丢弃。
+
+- F2 固定联合：独立 backward 得到 actor PPO 正则化目标梯度 `gP`（含熵和 anchor KL，不含 detached critic）及已乘 .2 的教师 `gT`，组合 `gP+gT`。与原 AR11 联合损失梯度在浮点容差内一致。
+- G2 投影联合：仅当 `gP·gT<0` 且 `gP` 非零时，把 `gT` 替换为 `gT−(gP·gT/||gP||²)gP`，否则原样保留。相同 global grad clipping/AdamW，对 detached critic 不做投影。该规则只保护当前 minibatch 的 PPO 正则化目标一阶方向，不能保证全局胜率、银弹式收敛或 AdamW 后仍保持严格夹角。
+- 每个 actor 优化步记录分离后的 PPO/加权 teacher 梯度范数、范数比、cosine、负内积比例、投影次数、保留的教师梯度范数、全模型 clip factor、teacher CE；逐 update 汇总且完整 step 记录保存于历史。无 PPO 或 teacher 梯度时 cosine 不定义而非伪设为零；两组对照通过相同仪表记录。测量不同演化参数上的 mini-batch 梯度是描述性诊断，不能当作同状态因果证据。
+- 各分支与冻结 J1 在同样 1024 个新种子上 greedy 独立推理，Compare 重算保存的逐局配对，以 F2 分支 J1 baseline 为预定基准并拒绝已知终局不一致。主比较 G2−F2，辅助 G2−J1、F2−J1，报告完整配对和未知界限、exact paired p、近似 95% CI；探索性实验，不参与 AR12E/AR11E 选参。如 G2 有正信号再用全新种子复验，若负 cosine 极少或投影无益，不默认继续梯度投影。
+
+本地 82 项测试全部通过，新增 6 项（含冲突投影、空/零梯度、固定梯度 AR11 一致性、冻结 warmup、微型 project 训练恢复、配对比较档案）；Python/PowerShell 语法、UTF-8/NUL、两模式 payload SHA 校验通过。AR13 driver SHA256 `389dc644c6a27630cd8a6a2e7630a2789c2cbf5290a26228313654929c175cc8`，未在服务器执行。两组默认顺序，支持显式 `-AllowParallel` 且检查启动时可用 RAM≥6 GiB、free VRAM≥3072 MiB；不保证之后峰值安全，资源不足则顺序运行。
+
+```powershell
+& .\scripts\start-entity-ar13.ps1 -Mode Fixed -MaxHours 6 -Password
+& .\scripts\start-entity-ar13.ps1 -Mode Project -MaxHours 6 -Password -AllowParallel
+& .\scripts\start-entity-ar13.ps1 -Mode FixedStatus -Password
+& .\scripts\start-entity-ar13.ps1 -Mode ProjectStatus -Password
+# 两组均 complete 后
+& .\scripts\start-entity-ar13.ps1 -Mode Compare -Password
+```
