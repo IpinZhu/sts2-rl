@@ -12,6 +12,9 @@ data/models/
 *.jsonl
 *.bundle
 
+# 服务器实验脚本的临时传输包
+/ar[0-9]*.zip
+
 # 第三方依赖/安装包
 librocdxg/
 rocm-*.tar.gz
