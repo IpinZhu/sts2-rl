@@ -337,7 +337,7 @@ def evaluate_cohort(args, name, teacher, model):
     return runs
 
 
-def run(args, vocab):
+def audited_teacher(args):
     teacher = Teacher(args)
     path = args.out / "audit.json"
     if path.exists():
@@ -349,7 +349,10 @@ def run(args, vocab):
         del cpu
     if verified["status"] != "passed":
         raise RuntimeError("Public teacher audit failed")
-    initial = load_policy(args.init, vocab).to(args.student_device).eval()
+    return teacher
+
+
+def collect_dataset(args, teacher, initial):
     powers = initial.power_ids
     train_paths, val_paths = {}, {}
     for source, policy, suffix in (("teacher", None, "T"), ("student", initial, "S")):
@@ -367,6 +370,14 @@ def run(args, vocab):
         raise ValueError("Corpus changed on resume")
     write_json(dataset_path, dataset)
     data_hash = sha256(json.dumps(dataset, sort_keys=True).encode()).hexdigest()
+    return train, validation, data_hash, ts, vs, dataset
+
+
+def run(args, vocab):
+    teacher = audited_teacher(args)
+    initial = load_policy(args.init, vocab).to(args.student_device).eval()
+    powers = initial.power_ids
+    train, validation, data_hash, ts, vs, dataset = collect_dataset(args, teacher, initial)
     models, reports = {}, {}
     initial_validation = label_metrics(validation, initial, args.student_device, args.batch_size)
     for arm in ARMS:
@@ -391,7 +402,7 @@ def run(args, vocab):
                                                act2=paired(joined, a, b, lambda r: r["act"] >= 1, args.eval_count),
                                                act3=paired(joined, a, b, lambda r: r["act"] >= 2, args.eval_count))
     result = dict(status="complete", audit="passed", primary_comparison="A3_minus_A2", primary_metric="whole_run_wins",
-                  dataset=dict(train_labels=dict(tg), validation_labels=dict(vg)), training=reports,
+                  dataset={k: dataset[k] for k in ("train_labels", "validation_labels")}, training=reports,
                   initial_validation=initial_validation, evaluation=summaries, comparisons=comparisons)
     write_json(args.out / "summary.json", result)
     write_json(args.out / "progress.json", dict(status="complete"))

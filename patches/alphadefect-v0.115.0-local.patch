@@ -1,0 +1,133 @@
+diff --git a/game-v0.115.0/engine/Sts2Headless/Engine/Obs/Events.cs b/game-v0.115.0/engine/Sts2Headless/Engine/Obs/Events.cs
+index 4acebfe..e8104cc 100644
+--- a/game-v0.115.0/engine/Sts2Headless/Engine/Obs/Events.cs
++++ b/game-v0.115.0/engine/Sts2Headless/Engine/Obs/Events.cs
+@@ -282,8 +282,9 @@ public sealed partial class Observation
+                 {
+                     if (j >= 8) break;
+                     // 格式 29（G62 J12）：审判的参赛编号（Trial.cs:213-215，Rng.Chaotic 抽的 101–999，界面上的装饰数）不进特征，后面的数值依次前移
+-                    if (V29 && em is MegaCrit.Sts2.Core.Models.Events.Trial && dv.Name == "EntrantNumber") continue;
+-                    _f[j < 4 ? 8 + j : 12 + j] = (float)dv.BaseValue; j++;
++                    bool trialEntrant = em is MegaCrit.Sts2.Core.Models.Events.Trial && dv.Name == "EntrantNumber";
++                    if (V29 && trialEntrant) continue;
++                    _f[j < 4 ? 8 + j : 12 + j] = trialEntrant ? 0f : (float)dv.BaseValue; j++;
+                 }
+             }
+         }
+diff --git a/game-v0.115.0/engine/Sts2Headless/Engine/RunSession.cs b/game-v0.115.0/engine/Sts2Headless/Engine/RunSession.cs
+index a93a1b3..bf0bd32 100644
+--- a/game-v0.115.0/engine/Sts2Headless/Engine/RunSession.cs
++++ b/game-v0.115.0/engine/Sts2Headless/Engine/RunSession.cs
+@@ -176,6 +176,7 @@ public sealed class RunSession : IDisposable
+     public static RunSession Start(string characterId, int ascension, string seed)
+     {
+         Observation.Stage = 0; Observation.BossPrev = Observation.BossNext = 0;
++        UiFlows.ResetCombatsWon();
+         var s = Begin(() => HeadlessRun.StartNew(characterId, ascension, seed), combatOnly: false);
+         s._origin = $"整局 {characterId} 进阶 {ascension} 种子 {seed}";
+         return s;
+diff --git a/game-v0.115.0/engine/Sts2Headless/Engine/UiFlows.cs b/game-v0.115.0/engine/Sts2Headless/Engine/UiFlows.cs
+index e6cb7e9..46ccb7c 100644
+--- a/game-v0.115.0/engine/Sts2Headless/Engine/UiFlows.cs
++++ b/game-v0.115.0/engine/Sts2Headless/Engine/UiFlows.cs
+@@ -41,6 +41,7 @@ public sealed class UiFlows : IDisposable
+     /// <summary>NCombatUi.OnCombatWon：发战斗奖励；不给奖励的战斗直接“继续”（ProceedWithoutRewards，原有 1 秒等待省略）。</summary>
+     /// <summary>本进程内获胜的战斗数（导出到观测头部，供训练端判断战斗结束）。</summary>
+     public static int CombatsWon { get; private set; }
++    public static void ResetCombatsWon() => CombatsWon = 0;
+ 
+     static void OnCombatWon(CombatRoom room)
+     {
+diff --git a/game-v0.115.0/engine/Sts2Headless/VirtualFs.cs b/game-v0.115.0/engine/Sts2Headless/VirtualFs.cs
+index f80b3a5..434940d 100644
+--- a/game-v0.115.0/engine/Sts2Headless/VirtualFs.cs
++++ b/game-v0.115.0/engine/Sts2Headless/VirtualFs.cs
+@@ -6,7 +6,7 @@ namespace Sts2Headless;
+ public static class VirtualFs
+ {
+     public static string ResDir => Path.Combine(GameAssemblies.Dir, "res");
+-    public static string UserDir { get; } = Path.Combine(
++    public static string UserDir { get; } = System.Environment.GetEnvironmentVariable("ALPHADEFECT_USER_DIR") ?? Path.Combine(
+         System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".local/share/sls2/user");
+ 
+     public static string Map(string path)
+diff --git a/game-v0.115.0/python/sts2env/env.py b/game-v0.115.0/python/sts2env/env.py
+index f3e3cd6..dedd61d 100644
+--- a/game-v0.115.0/python/sts2env/env.py
++++ b/game-v0.115.0/python/sts2env/env.py
+@@ -6,6 +6,7 @@ import os
+ import selectors
+ import struct
+ import subprocess
++from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+ from pathlib import Path
+ from typing import Any, Sequence
+ 
+@@ -13,7 +14,7 @@ from .protocol import Obs, parse
+ 
+ REPO = Path(__file__).resolve().parents[2]
+ DEFAULT_DLL = REPO / "engine" / "Sts2Headless" / "bin" / "Release" / "net9.0" / "Sts2Headless.dll"
+-DOTNET = Path.home() / ".dotnet" / "dotnet"
++DOTNET = Path(os.environ["ALPHADEFECT_DOTNET"]) if "ALPHADEFECT_DOTNET" in os.environ else Path.home() / ".dotnet" / "dotnet"
+ # Rust 引擎（rust-engine/，`sts2-serve frames` 与 C# 的 serve 同协议）；租用机上放 musl 静态版，用 STS2_RUST_BIN 指定
+ RUST_BIN = Path(os.environ.get("STS2_RUST_BIN", REPO / "rust-engine" / "target" / "release" / "sts2-serve"))
+ ENGINES = ("csharp", "rust")
+@@ -163,6 +164,8 @@ class VecEnv:
+         self._args = (dll, labels, log, engine or default_engine())
+         self.envs = [Sts2Env(*self._args) for _ in range(n)]
+         self._pending: set[int] = set()
++        self._readers = ThreadPoolExecutor(max_workers=n) if os.name == 'nt' else None
++        self._reads = {}
+         self._sel: selectors.BaseSelector | None = None
+         self._failed: dict[int, EngineError] = {}      # 请求发不出去（进程已退出）的，下一次 recv_ready 当作引擎报错返回
+ 
+@@ -208,6 +211,8 @@ class VecEnv:
+                 self.envs[i] = Sts2Env(*self._args)
+             self._failed[i] = EngineError(f"引擎进程已退出，请求发不出去（{type(e).__name__}）")
+         self._pending.add(i)
++        if self._readers is not None and i not in self._failed:
++            self._reads[i] = self._readers.submit(self.envs[i]._proc.recv)
+ 
+     def send_step(self, i: int, action: int) -> None:
+         self.send(i, {"op": "step", "action": int(action)})
+@@ -224,6 +229,21 @@ class VecEnv:
+                 self._pending.discard(i)
+             if out:
+                 return out
++        if self._readers is not None:
++            completed, _ = wait(self._reads.values(), timeout=timeout, return_when=FIRST_COMPLETED)
++            out = []
++            for i, future in tuple(self._reads.items()):
++                if future not in completed:
++                    continue
++                self._pending.discard(i)
++                del self._reads[i]
++                try:
++                    out.append((i, parse(future.result())))
++                except EngineError as error:
++                    if self.envs[i]._proc.p.poll() is not None:
++                        self.envs[i] = Sts2Env(*self._args)
++                    out.append((i, error))
++            return out
+         if self._sel is None:
+             self._sel = selectors.DefaultSelector()
+             for i, e in enumerate(self.envs):
+@@ -255,6 +275,8 @@ class VecEnv:
+             self._sel.close()
+         for e in self.envs:
+             e.close()
++        if self._readers is not None:
++            self._readers.shutdown()
+ 
+     def __enter__(self): return self
+     def __exit__(self, *exc): self.close()
+diff --git a/game-v0.115.0/python/sts2rl/replay.py b/game-v0.115.0/python/sts2rl/replay.py
+index 7f91747..d309b3f 100644
+--- a/game-v0.115.0/python/sts2rl/replay.py
++++ b/game-v0.115.0/python/sts2rl/replay.py
+@@ -157,4 +157,5 @@ def describe(o, action: int, probs: np.ndarray) -> dict:
+     ci, cf = o.cand_ints, o.cand_feats
+     r["c"] = [[int(ci[k, 0]), _obj(o, int(ci[k, 1])), _obj(o, int(ci[k, 2])), int(ci[k, 3]), _i(cf[k, 0]), _i(cf[k, 1]), _i(cf[k, 2])]
+               for k in range(o.num_actions)]
++    r["teacher_probs"] = [float(x) for x in probs[:o.num_actions]]
+     return r

@@ -14,7 +14,7 @@ import math
 import os
 from pathlib import Path
 import sys
-from time import monotonic
+from time import monotonic, sleep
 
 import numpy as np
 import torch
@@ -304,7 +304,16 @@ def evaluate(policy, args, device, starts: list[Start], name, *, early_policy=No
 def atomic_write(path: Path, writer) -> None:
     pending = path.with_suffix(path.suffix + ".tmp")
     writer(pending)
-    pending.replace(path)
+    # Windows readers without FILE_SHARE_DELETE can briefly block replacement.
+    # Keep the previous snapshot intact and never repeat the serialization.
+    for attempt in range(8):
+        try:
+            pending.replace(path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 7:
+                raise
+            sleep(0.01 * 2**attempt)
 
 
 def write_json(path: Path, content: dict) -> None:
