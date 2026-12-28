@@ -202,6 +202,30 @@ def _find_dotnet() -> str:
     raise FileNotFoundError("Could not locate dotnet executable (checked ALPHADEFECT_DOTNET, PATH, ~/.dotnet/dotnet)")
 
 
+def _sync_runtimeconfig(engine_dll: Path) -> None:
+    """Rewrite baked Windows/host paths in Sts2Headless.runtimeconfig.json when relocated."""
+    rc_path = engine_dll.with_suffix(".runtimeconfig.json")
+    if not rc_path.exists():
+        return
+    cfg = read_json(rc_path)
+    props = cfg.get("runtimeOptions", {}).get("configProperties")
+    if not isinstance(props, dict):
+        return
+    desired = {
+        "Sts2GameDir": str(GAME_BIN.resolve()),
+        "Sts2Vocab": str(VOCAB_PATH.resolve()),
+        "Sts2NoDownsideRelics": str((UPSTREAM / "engine/catalog/no_downside_relics.txt").resolve()),
+    }
+    changed = False
+    for key, target in desired.items():
+        cur = props.get(key)
+        if not isinstance(cur, str) or not Path(cur).exists():
+            props[key] = target
+            changed = True
+    if changed:
+        write_json(rc_path, cfg)
+
+
 def setup_v115_runtime(
     device: str = "cuda",
     *,
@@ -231,6 +255,7 @@ def setup_v115_runtime(
         or (require_exact_engine_sha and actual_engine != exp_engine)
     ):
         raise ValueError("v0.115.0 runtime differs from verified baseline")
+    _sync_runtimeconfig(engine_dll)
     dotnet = _find_dotnet()
     os.environ.update(
         STS2_GAME_DIR=str(GAME_BIN),

@@ -98,11 +98,12 @@ set -e
 cd $RemoteRepo
 PY=`$( [ -x .venv-ppo/bin/python ] && echo .venv-ppo/bin/python || echo .venv/bin/python )
 "`$PY" -X utf8 -u -c "
+import sys
 from sts2_rl.local_core import setup_v115_runtime, UNIFIED_MODEL_PATH, UNIFIED_MODEL_SHA, load_entity_checkpoint
 args, info = setup_v115_runtime('cuda', envs=4)
 m, ck = load_entity_checkpoint(UNIFIED_MODEL_PATH, expected_sha=UNIFIED_MODEL_SHA, vocab_sha=info['vocab_sha256'], expected_arm='Unified128x4')
 from sts2env.env import Sts2Env
-env = Sts2Env(engine='csharp')
+env = Sts2Env(engine='csharp', log=sys.stderr)
 obs = env.reset_run('IRONCLAD', 10, 'LZMT000000', obs_format=28)
 env.close()
 print('SERVER_READY', info['gpu_info'], 'dotnet=', args.dotnet, 'A10_actions=', obs.num_actions, 'params=', sum(p.numel() for p in m.parameters()))
