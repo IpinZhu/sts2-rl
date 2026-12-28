@@ -14,7 +14,7 @@
 | [前两幕精英战](docs/local-elite-distill.md) | 4,094 | 63.56% → 65.12% | +1.56 个百分点 | 候选，复验 p = 0.0525 |
 | [等参统一单模型 `Unified-128x4`](docs/local-unified-128x4.md) | 4,095 | 64.22% → **89.55%** | **+25.32 个百分点** | **冻结为新基线** |
 
-每行使用一批独立新种子，前一行保留的策略进入下一行对照。应在同一行比较，增幅不能直接相加。[教师接管精英战的 70.25%](docs/local-elite-cards.md)用于诊断。同轮验证的[公开历史防循环护栏](docs/local-unified-128x4.md)已解决 `LZJC0007A9` 和 `LZJC000871` 截断，且在 256 个独立种子上零漂移、0 增 0 减。下一步重点为容量与新语料的受控消融、向高进阶迁移，以及基于冻结 `Unified-128x4` 开展 RQ2 有限在线搜索对照。
+每行使用一批独立新种子，前一行保留的策略进入下一行对照。应在同一行比较，增幅不能直接相加。[教师接管精英战的 70.25%](docs/local-elite-cards.md)用于诊断。同轮验证的[公开历史防循环护栏](docs/local-unified-128x4.md)已解决 `LZJC0007A9` 和 `LZJC000871` 截断，且在 256 个独立种子上零漂移、0 增 0 减。后续[同语料容量消融与 A10 摸底](docs/local-ablation-and-a10-probe.md)确认扩容独立贡献 `+7.53 pp`、A10 零样本达 `21.68%`；[RQ2 严格 NoSL 有限在线战斗搜索](docs/local-rq2-search.md)在冻结同权重下取得 512 种子 A10 `27.40% → 34.64%`（`+7.24 pp, p=2.19e-4`）与 A0 `90.41% → 93.15%`（`+2.74 pp, p=0.0201`）的先导增益（代价为约 `30×–34×` 墙钟推理开销）。
 
 ## 从哪里开始
 
@@ -34,13 +34,13 @@
 
 | 任务 | 入口 |
 |---|---|
-| 公开观测、候选打分和核心模块 | [实体网络](sts2_rl/entity_student.py)、[防循环护栏](sts2_rl/stall_guard.py)、[本机核心](sts2_rl/local_core.py)、[紧凑语料](sts2_rl/corpus.py)、[早期学生](sts2_rl/student.py)、[PPO](sts2_rl/online_ppo.py) |
+| 公开观测、候选打分和核心模块 | [实体网络](sts2_rl/entity_student.py)、[防循环护栏](sts2_rl/stall_guard.py)、[战斗搜索](sts2_rl/combat_search.py)、[本机核心](sts2_rl/local_core.py)、[紧凑语料](sts2_rl/corpus.py)、[早期学生](sts2_rl/student.py)、[PPO](sts2_rl/online_ppo.py) |
 | 仿真、采集与蒸馏 | [整局引擎](scripts/train_alphadefect_ppo.py)、[教师与公开输入检查](scripts/study_teacher_guidance.py)、[实体模型训练](scripts/study_entity_architecture.py)、[统一整局采集](scripts/collect_unified_whole_game.py)、[统一单模训练](scripts/train_unified_student.py) |
-| 本机策略与评测 | [统一首测](scripts/eval_unified_student.py)、[统一复验](scripts/confirm_unified_student.py)、[NoSL 审计](scripts/audit_unified_nosl.py)、[护栏回归](scripts/eval_stall_guard_regression.py)、[稳定贪心推理](scripts/stable_g2.py)、[三幕组合](scripts/eval_local_act1_boss.py) |
+| 本机策略与评测 | [统一首测](scripts/eval_unified_student.py)、[统一复验](scripts/confirm_unified_student.py)、[NoSL 审计](scripts/audit_unified_nosl.py)、[RQ2 搜索评测](scripts/eval_rq2_search.py)、[RQ2 NoSL 审计](scripts/audit_rq2_search_nosl.py)、[护栏回归](scripts/eval_stall_guard_regression.py)、[稳定贪心推理](scripts/stable_g2.py)、[三幕组合](scripts/eval_local_act1_boss.py) |
 | 维护与复现 | [运行时补丁](patches/)、[测试](tests/)、[接续说明](AGENTS.md) |
 
 ## 环境与早期路线
 
-[AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public) 提供无界面整局环境与教师。[Spire Zero](https://github.com/shinnku-nikaidou/spire-zero) 已验证旁路查询和动作执行。用同一套冻结权重比较纯策略和有限在线搜索仍是研究计划。
+[AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public) 提供无界面整局环境与教师。[Spire Zero](https://github.com/shinnku-nikaidou/spire-zero) 已验证旁路查询和动作执行。基于冻结 `Unified-128x4` 同权重的[RQ2 严格 NoSL 有限在线战斗搜索先导验证](docs/local-rq2-search.md)已完成。
 
 旧 STS2MCP 原型保留在仓库，涉及带界面游戏、LLM、人类轨迹、行为克隆和 REINFORCE。维护时查阅[旧 README](docs/legacy-readme.md)、[Mod 构建](docs/build_mod.md)及 [API 参考](docs/api_reference.md)。

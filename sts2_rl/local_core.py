@@ -105,15 +105,16 @@ def save_pt(path: Path, blob) -> None:
 def bind_manifest(out_dir: Path, plan: dict) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = out_dir / "manifest.json"
+    normalized = json.loads(json.dumps(plan))
     if manifest.exists():
-        if read_json(manifest) != plan:
+        if read_json(manifest) != normalized:
             raise ValueError(
                 f"Manifest mismatch in {out_dir}. Preserve existing archive and use a new directory."
             )
     elif any(p.name != ".training.lock" for p in out_dir.iterdir()):
         raise ValueError(f"Unidentified files already present in {out_dir}")
     else:
-        write_json(manifest, plan)
+        write_json(manifest, normalized)
 
 
 @contextmanager

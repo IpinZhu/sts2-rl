@@ -76,6 +76,17 @@
 | [同语料 `64×2` 容量消融训练与 1,024 种子三路评测](local-ablation-and-a10-probe.md) | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.train_ablation_64x2` 与 `scripts.eval_capacity_ablation` |
 | [512 种子铁甲战士 A10 三路零样本摸底](local-ablation-and-a10-probe.md) | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_a10_probe` |
 
+## 6. RQ2：严格 NoSL 有限在线战斗搜索（冻结同权重对照）
+
+详见 [RQ2 在线战斗搜索报告](local-rq2-search.md)。基于冻结 `Unified-128x4.pt` 权重实现两阶段风险门控 CRN 战斗搜索（[combat_search.py](../sts2_rl/combat_search.py)），产物保存在 `data/runs/local-rq2-search-v1/`。
+
+| 目的 | PowerShell 命令 |
+|---|---|
+| 三项 NoSL 隔离、隐牌置顶与动态池反序确定性审计 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.audit_rq2_search_nosl` |
+| 64 种子 A10 搜索机制校准集（`scout_fast` / `scout` / `fast`） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_rq2_search --mode bench --preset scout_fast` |
+| 512 种子 A10 配对先导评测（`LZR1000000`–`LZR10001FF`） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_rq2_search --mode a10 --preset scout_fast` |
+| 512 种子 A0 配对先导评测（`LZR0000000`–`LZR0001FF`） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_rq2_search --mode a0 --preset scout_fast` |
+
 ## 如何核对结果
 
 - 输出保存在 `data/runs/`。每轮报告末尾列出对应目录。先看 `manifest.json` 的权重、运行时、代码和种子清单，再看 `progress.json` 和 `summary.json`。有些实验按分区分别记录。
