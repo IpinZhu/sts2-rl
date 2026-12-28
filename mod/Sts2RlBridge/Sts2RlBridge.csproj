@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>Sts2RlBridge</AssemblyName>
+    <RootNamespace>Sts2RlBridge</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <Sts2GameDir Condition="'$(Sts2GameDir)' == ''">$(MSBuildThisFileDirectory)../../data/runs/local-runtime/game-bin</Sts2GameDir>
+    <Sts2HeadlessEngineDir>$(MSBuildThisFileDirectory)../../data/runs/local-runtime/upstream/game-v0.115.0/engine</Sts2HeadlessEngineDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="sts2"><HintPath>$(Sts2GameDir)/sts2.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GodotSharp"><HintPath>$(Sts2GameDir)/GodotSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(Sts2GameDir)/0Harmony.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Compile exact Format-28 public observation encoder verbatim (zero edits to upstream files) -->
+  <ItemGroup>
+    <Compile Include="$(Sts2HeadlessEngineDir)/Sts2Headless/Engine/Decision.cs" Link="Shared/Decision.cs" />
+    <Compile Include="$(Sts2HeadlessEngineDir)/Sts2Headless/Engine/Vocab.cs" Link="Shared/Vocab.cs" />
+    <Compile Include="$(Sts2HeadlessEngineDir)/Sts2Headless/Engine/Observation.cs" Link="Shared/Observation.cs" />
+    <Compile Include="$(Sts2HeadlessEngineDir)/Sts2Headless/Engine/ObservationOracle.cs" Link="Shared/ObservationOracle.cs" />
+    <Compile Include="$(Sts2HeadlessEngineDir)/Sts2Headless/Engine/Obs/**/*.cs" LinkBase="Shared/Obs" />
+    <Compile Include="$(Sts2HeadlessEngineDir)/Sts2Headless/Engine/Compat/**/*.cs" LinkBase="Shared/Compat" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="Sts2RlBridge.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(Sts2HeadlessEngineDir)/catalog/vocab.txt" Link="vocab.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(Sts2HeadlessEngineDir)/catalog/aliases.txt" Link="aliases.txt" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(Sts2HeadlessEngineDir)/catalog/aliases.txt')" />
+  </ItemGroup>
+
+</Project>

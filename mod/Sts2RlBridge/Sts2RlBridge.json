@@ -1,0 +1,12 @@
+{
+  "id": "Sts2RlBridge",
+  "name": "STS2-RL Live Bridge (Unified-128x4)",
+  "author": "sts2-rl",
+  "description": "Live Format-28 bridge, Top-3 AI advisor HUD, and optional hotkey auto-play for Unified-128x4.",
+  "version": "1.0.0",
+  "min_game_version": "0.115.0",
+  "has_dll": true,
+  "has_pck": false,
+  "affects_gameplay": false,
+  "dependencies": []
+}

@@ -37,6 +37,7 @@
 | 公开观测、候选打分和核心模块 | [实体网络](sts2_rl/entity_student.py)、[防循环护栏](sts2_rl/stall_guard.py)、[战斗搜索](sts2_rl/combat_search.py)、[本机核心](sts2_rl/local_core.py)、[紧凑语料](sts2_rl/corpus.py)、[早期学生](sts2_rl/student.py)、[PPO](sts2_rl/online_ppo.py) |
 | 仿真、采集与蒸馏 | [整局引擎](scripts/train_alphadefect_ppo.py)、[教师与公开输入检查](scripts/study_teacher_guidance.py)、[实体模型训练](scripts/study_entity_architecture.py)、[统一整局采集](scripts/collect_unified_whole_game.py)、[统一单模训练](scripts/train_unified_student.py) |
 | 本机策略与评测 | [统一首测](scripts/eval_unified_student.py)、[统一复验](scripts/confirm_unified_student.py)、[NoSL 审计](scripts/audit_unified_nosl.py)、[RQ2 搜索评测](scripts/eval_rq2_search.py)、[RQ2 NoSL 审计](scripts/audit_rq2_search_nosl.py)、[护栏回归](scripts/eval_stall_guard_regression.py)、[稳定贪心推理](scripts/stable_g2.py)、[三幕组合](scripts/eval_local_act1_boss.py) |
+| Steam 实机桥接 Mod | [使用指南](docs/live-mod.md)、[Sts2RlBridge](mod/Sts2RlBridge/ModEntry.cs)、[本地推理服务](scripts/serve_live_mod.py)、[一键安装脚本](scripts/install_live_mod.ps1) |
 | 维护与复现 | [运行时补丁](patches/)、[测试](tests/)、[接续说明](AGENTS.md) |
 
 ## 环境与早期路线

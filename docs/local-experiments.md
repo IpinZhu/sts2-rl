@@ -87,6 +87,15 @@
 | 512 种子 A10 配对先导评测（`LZR1000000`–`LZR10001FF`） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_rq2_search --mode a10 --preset scout_fast` |
 | 512 种子 A0 配对先导评测（`LZR0000000`–`LZR0001FF`） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_rq2_search --mode a0 --preset scout_fast` |
 
+## 7. Steam 实机连接 Mod（`Sts2RlBridge`）
+
+详见 [Steam 实机 Mod 指南](live-mod.md)。面向 v0.115.0 Steam 正式版，在游戏内右上角提供中文 Top-3 建议与自动代打热键（`F8`/`F9`/`F6`/`F7`）。
+
+| 目的 | PowerShell 命令 |
+|---|---|
+| 构建并安装 Mod 到 Steam 目录 | `powershell -ExecutionPolicy Bypass -File .\scripts\install_live_mod.ps1` |
+| 启动本地 `Unified-128x4` 推理服务 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.serve_live_mod` |
+
 ## 如何核对结果
 
 - 输出保存在 `data/runs/`。每轮报告末尾列出对应目录。先看 `manifest.json` 的权重、运行时、代码和种子清单，再看 `progress.json` 和 `summary.json`。有些实验按分区分别记录。

@@ -26,6 +26,11 @@ rocm-*.tar.gz
 .idea/
 .vscode/
 
+# C# Mod 构建产物
+mod/*/bin/
+mod/*/obj/
+mod/*/NuGet/
+
 # OS
 .DS_Store
 Thumbs.db
