@@ -96,6 +96,16 @@
 | 构建并安装 Mod 到 Steam 目录 | `powershell -ExecutionPolicy Bypass -File .\scripts\install_live_mod.ps1` |
 | 启动本地 `Unified-128x4` 推理服务 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.serve_live_mod` |
 
+## 8. 铁甲战士 A10 跨进阶域迁移（`Unified-A0A10-128x4`）
+
+从冻结 `Unified-128x4.pt` 热启动，采集 768+96 种子 A10 双轨迹（教师 + 冻结 `Unified-128x4`）与 256+64 种子 A0 锚点语料，按 12 分层（75% A10 / 25% A0）联合蒸馏单一等参模型 `Unified-A0A10-128x4`，并在独立 1,024 A10 + 1,024 A0 种子上做严格 NoSL 配对评测与 128 局反序复跑核对。支持在远程 Linux 服务器（默认 `--envs 16` 适配 16 GB 内存）与本机运行。
+
+| 目的 | 命令 |
+|---|---|
+| Windows 一键同步 v0.115.0 运行时与冻结权重到服务器并自检 | `powershell -ExecutionPolicy Bypass -File .\scripts\sync_v115_to_server.ps1` |
+| 远程 Linux 服务器冒烟验证 / 后台启动全流程 / 查进度 | `./scripts/run_server_a10_migration.sh smoke` / `start 16` / `status` |
+| 分步运行（Linux 或 Windows） | `python -X utf8 -u -m scripts.collect_a10_migration_corpus` / `scripts.train_a10_unified` / `scripts.eval_a10_unified --mode both --repeat` |
+
 ## 如何核对结果
 
 - 输出保存在 `data/runs/`。每轮报告末尾列出对应目录。先看 `manifest.json` 的权重、运行时、代码和种子清单，再看 `progress.json` 和 `summary.json`。有些实验按分区分别记录。

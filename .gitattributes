@@ -1,4 +1,5 @@
 # Experiment payloads and frozen drivers are identified by their exact SHA256.
 # Keep Python source bytes stable across Windows and Linux checkouts.
 *.py text eol=lf
+*.sh text eol=lf
 *.patch text eol=lf whitespace=-blank-at-eol

@@ -40,6 +40,12 @@ ACT1_BOSS_PATH = RUNS / "local-g2-v115-act1-boss-distill-v1/training/Act1Boss.pt
 ACT2_BOSS_PATH = RUNS / "local-g2-v115-act2-boss-distill-v1/training/Act2Boss.pt"
 ACT3_BOSS_PATH = RUNS / "local-g2-v115-boss-distill-v1/training/Boss.pt"
 ELITE_PATH = RUNS / "local-g2-v115-elite-distill-v1/training/Elite.pt"
+UNIFIED_MODEL_PATH = RUNS / "local-unified-v115-v1/training-128x4/Unified-128x4.pt"
+
+V115_GAME_SHA = "395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0"
+V115_ENGINE_SHA = "61c6db95c03d5e450fd48f7f4e10439372e22d9450b1602f69dfce57df031535"
+V115_VOCAB_SHA = "8be1a9926206798344896d5830ff55dc54200ca1d67a7c9794dd6119a5890903"
+UNIFIED_MODEL_SHA = "8237a1649dbc85c62625db7bfa0d93bddfc09c281a10fe9583ecb12d5c347155"
 
 OLD_VOCAB_SHA = "f11d26d6589a369ecf52f00d69521f3cc302df152afb0f18588322ad6ce1161a"
 TEACHER_SHA = "78ba58312335b1a49823fdaf6aa263ee46f9dae46b5d4753bc609eb671588f20"
@@ -183,19 +189,49 @@ def verify_gpu() -> str:
     return f"{torch.cuda.get_device_name(0)} / torch {torch.__version__}"
 
 
-def setup_v115_runtime(device: str = "cuda", *, engine_timeout: int = 45, envs: int = 32) -> tuple[SimpleNamespace, dict]:
-    """Configure environment for the verified local v0.115.0 headless runtime."""
-    manifest = read_json(A3_SOURCE / "manifest.json")
+def _find_dotnet() -> str:
+    env_dotnet = os.environ.get("ALPHADEFECT_DOTNET")
+    if env_dotnet and Path(env_dotnet).is_file():
+        return str(Path(env_dotnet).resolve(strict=True))
+    found = shutil.which("dotnet") or shutil.which("dotnet.exe")
+    if found:
+        return str(Path(found).resolve(strict=True))
+    for cand in (Path.home() / ".dotnet/dotnet", Path.home() / ".dotnet/dotnet.exe"):
+        if cand.is_file():
+            return str(cand.resolve(strict=True))
+    raise FileNotFoundError("Could not locate dotnet executable (checked ALPHADEFECT_DOTNET, PATH, ~/.dotnet/dotnet)")
+
+
+def setup_v115_runtime(
+    device: str = "cuda",
+    *,
+    engine_timeout: int = 45,
+    envs: int = 32,
+    require_exact_engine_sha: bool = True,
+) -> tuple[SimpleNamespace, dict]:
+    """Configure environment for the verified v0.115.0 headless runtime (Windows or Linux)."""
+    a3_manifest_path = A3_SOURCE / "manifest.json"
+    if a3_manifest_path.exists():
+        manifest = read_json(a3_manifest_path)
+        exp_game = manifest["game_sha256"]
+        exp_engine = manifest["engine_sha256"]
+        exp_vocab = manifest["vocab_sha256"]
+    else:
+        exp_game, exp_engine, exp_vocab = V115_GAME_SHA, V115_ENGINE_SHA, V115_VOCAB_SHA
+
     dll = GAME_BIN / "sts2.dll"
     engine_dll = UPSTREAM / "engine/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll"
+    actual_game = file_sha256(dll)
+    actual_engine = file_sha256(engine_dll)
+    actual_vocab = file_sha256(VOCAB_PATH)
     if (
         (UPSTREAM / "engine/game_version.txt").read_text(encoding="utf-8-sig").strip() != "v0.115.0"
-        or file_sha256(dll) != manifest["game_sha256"]
-        or file_sha256(engine_dll) != manifest["engine_sha256"]
-        or file_sha256(VOCAB_PATH) != manifest["vocab_sha256"]
+        or actual_game != exp_game
+        or actual_vocab != exp_vocab
+        or (require_exact_engine_sha and actual_engine != exp_engine)
     ):
-        raise ValueError("Local v0.115.0 runtime differs from verified A3 baseline")
-    dotnet = str(Path(shutil.which("dotnet") or "dotnet.exe").resolve(strict=True))
+        raise ValueError("v0.115.0 runtime differs from verified baseline")
+    dotnet = _find_dotnet()
     os.environ.update(
         STS2_GAME_DIR=str(GAME_BIN),
         ALPHADEFECT_DOTNET=dotnet,
@@ -224,9 +260,9 @@ def setup_v115_runtime(device: str = "cuda", *, engine_timeout: int = 45, envs: 
     )
     info = dict(
         game="v0.115.0",
-        vocab_sha256=manifest["vocab_sha256"],
-        game_sha256=manifest["game_sha256"],
-        engine_sha256=manifest["engine_sha256"],
+        vocab_sha256=actual_vocab,
+        game_sha256=actual_game,
+        engine_sha256=actual_engine,
         protocol_sha256=file_sha256(UPSTREAM / "python/sts2env/protocol.py"),
         torch_version=str(torch.__version__),
         device=device,
