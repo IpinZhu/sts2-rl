@@ -2,16 +2,17 @@
 
 **要在本机保留服务器基线，下载 G2 即可。** 如果还需要复查 AR18 和 AR20 的模型差异，下载全部五份。仅运行 [v0.115.0 本机 A3 蒸馏](local-a3-v115.md)时可以跳过这一步。
 
-## 本机 v0.115.0 的策略组合
+## 本机 v0.115.0 的冻结基线与历史专项权重
 
-冻结组合包含下面三份 Boss 学生和服务器的 G2。精英学生仅用于候选实验。下表相对 `data/runs/`，本机权重由各自训练脚本生成，服务器下载脚本不包含它们。使用组合还需要相应运行清单和前序报告，见[本机实验索引](local-experiments.md)。
+当前冻结基线为单一等参实体注意力网络 **`Unified-128x4`**（`width=128, layers=4`，1,526,657 参数，见[统一单模型报告](local-unified-128x4.md)）。原四权重三幕 Boss 组合（G2 + 三份 387K Boss 学生，合计 1,550,084 参数）与精英候选保留作对照。下表相对 `data/runs/`，本机权重由各自训练脚本生成，服务器下载脚本不包含它们。使用历史组合还需要相应运行清单和前序报告，见[本机实验索引](local-experiments.md)。
 
-| 用途 | 文件 | SHA-256 |
-|---|---|---|
-| 第一幕 Boss | `local-g2-v115-act1-boss-distill-v1/training/Act1Boss.pt` | `dd825d4bc8194913d20946c26236edab3d3706cc9a72765372f82e714c1fe280` |
-| 第二幕 Boss | `local-g2-v115-act2-boss-distill-v1/training/Act2Boss.pt` | `14b8c4494fe795464a60c26dae493a484b55040892e819136e22df1e11b74d60` |
-| 第三幕 Boss | `local-g2-v115-boss-distill-v1/training/Boss.pt` | `93f014bc76032788e01cfc4cdab7a82c563278b52120bcfd61dc0a2c1a37e478` |
-| 前两幕精英战候选 | `local-g2-v115-elite-distill-v1/training/Elite.pt` | `937fbe74287a9676631a74a909fa30e79c60b76f651974fee7aa07c1bce32eb2` |
+| 用途 | 规格 | 文件 | SHA-256 |
+|---|---|---|---|
+| **整局统一基线（冻结）** | `128×4`（1.53M） | `local-unified-v115-v1/training-128x4/Unified-128x4.pt` | `8237a1649dbc85c62625db7bfa0d93bddfc09c281a10fe9583ecb12d5c347155` |
+| 第一幕 Boss（前序对照） | `64×2`（387K） | `local-g2-v115-act1-boss-distill-v1/training/Act1Boss.pt` | `dd825d4bc8194913d20946c26236edab3d3706cc9a72765372f82e714c1fe280` |
+| 第二幕 Boss（前序对照） | `64×2`（387K） | `local-g2-v115-act2-boss-distill-v1/training/Act2Boss.pt` | `14b8c4494fe795464a60c26dae493a484b55040892e819136e22df1e11b74d60` |
+| 第三幕 Boss（前序对照） | `64×2`（387K） | `local-g2-v115-boss-distill-v1/training/Boss.pt` | `93f014bc76032788e01cfc4cdab7a82c563278b52120bcfd61dc0a2c1a37e478` |
+| 前两幕精英战候选 | `64×2`（387K） | `local-g2-v115-elite-distill-v1/training/Elite.pt` | `937fbe74287a9676631a74a909fa30e79c60b76f651974fee7aa07c1bce32eb2` |
 
 ## 1. 选取服务器权重
 

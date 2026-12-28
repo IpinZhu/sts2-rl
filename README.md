@@ -2,18 +2,19 @@
 
 研究一套能从开局独立打到终局的策略。网络读取玩家可见的局面和当前合法动作，给候选动作打分。主指标是铁甲战士 A0 的整局通关率，采用 NoSL 信息条件。种子仅用于重置环境和配对评测。
 
-## 当前结果 · 2026-12-27
+## 当前结果 · 2026-12-28
 
-本机 v0.115.0 的冻结基线由 **G2 和三个分幕 Boss 学生**组成。普通决策由 G2 负责，进入 Boss 战后按幕切换到对应学生。独立评测不调用教师或在线搜索。
+本机 v0.115.0 的冻结基线已更新为**单一等参实体注意力网络 `Unified-128x4`**（`width=128, layers=4`，1,526,657 参数，与此前四权重三幕 Boss 组合 1,550,084 总参几乎等参）。单份权重处理整局全部战斗与非战斗决策，无场景路由，独立评测不调用教师、在线搜索或防循环护栏。
 
 | 待验证的改动 | 有效配对 | 同批对照 → 加入候选 | 通关率差 | 结论 |
 |---|---:|---:|---:|---|
-| [第三幕 Boss](docs/local-boss-distill-confirm.md) | 4,095 | 56.02% → 61.05% | +5.03 个百分点 | 保留 |
-| [第二幕 Boss](docs/local-act2-boss-confirm.md) | 4,096 | 60.06% → 63.79% | +3.74 个百分点 | 保留 |
-| [第一幕 Boss](docs/local-act1-boss-confirm.md) | 4,096 | 63.55% → **65.01%** | +1.46 个百分点 | 保留 |
+| [第三幕 Boss](docs/local-boss-distill-confirm.md) | 4,095 | 56.02% → 61.05% | +5.03 个百分点 | 保留（前序） |
+| [第二幕 Boss](docs/local-act2-boss-confirm.md) | 4,096 | 60.06% → 63.79% | +3.74 个百分点 | 保留（前序） |
+| [第一幕 Boss](docs/local-act1-boss-confirm.md) | 4,096 | 63.55% → 65.01% | +1.46 个百分点 | 保留（前序四权重基线） |
 | [前两幕精英战](docs/local-elite-distill.md) | 4,094 | 63.56% → 65.12% | +1.56 个百分点 | 候选，复验 p = 0.0525 |
+| [等参统一单模型 `Unified-128x4`](docs/local-unified-128x4.md) | 4,095 | 64.22% → **89.55%** | **+25.32 个百分点** | **冻结为新基线** |
 
-每行使用一批独立新种子，前一行保留的策略进入下一行对照。应在同一行比较，增幅不能直接相加。[教师接管精英战的 70.25%](docs/local-elite-cards.md)用于诊断。下一步优先检查无进展战斗，再分开验证两幕精英策略。
+每行使用一批独立新种子，前一行保留的策略进入下一行对照。应在同一行比较，增幅不能直接相加。[教师接管精英战的 70.25%](docs/local-elite-cards.md)用于诊断。同轮验证的[公开历史防循环护栏](docs/local-unified-128x4.md)已解决 `LZJC0007A9` 和 `LZJC000871` 截断，且在 256 个独立种子上零漂移、0 增 0 减。下一步重点为容量与新语料的受控消融、向高进阶迁移，以及基于冻结 `Unified-128x4` 开展 RQ2 有限在线搜索对照。
 
 ## 从哪里开始
 
@@ -33,9 +34,9 @@
 
 | 任务 | 入口 |
 |---|---|
-| 公开观测、候选打分和在线更新 | [实体网络](sts2_rl/entity_student.py)、[早期学生](sts2_rl/student.py)、[PPO](sts2_rl/online_ppo.py) |
-| 仿真、采集与蒸馏 | [整局引擎](scripts/train_alphadefect_ppo.py)、[教师与公开输入检查](scripts/study_teacher_guidance.py)、[实体模型训练](scripts/study_entity_architecture.py) |
-| 本机策略与评测 | [稳定贪心推理](scripts/stable_g2.py)、[三幕组合](scripts/eval_local_act1_boss.py)、[精英采集](scripts/collect_local_elite.py)、[训练](scripts/train_local_elite.py)、[配对评测](scripts/eval_local_elite.py) |
+| 公开观测、候选打分和核心模块 | [实体网络](sts2_rl/entity_student.py)、[防循环护栏](sts2_rl/stall_guard.py)、[本机核心](sts2_rl/local_core.py)、[紧凑语料](sts2_rl/corpus.py)、[早期学生](sts2_rl/student.py)、[PPO](sts2_rl/online_ppo.py) |
+| 仿真、采集与蒸馏 | [整局引擎](scripts/train_alphadefect_ppo.py)、[教师与公开输入检查](scripts/study_teacher_guidance.py)、[实体模型训练](scripts/study_entity_architecture.py)、[统一整局采集](scripts/collect_unified_whole_game.py)、[统一单模训练](scripts/train_unified_student.py) |
+| 本机策略与评测 | [统一首测](scripts/eval_unified_student.py)、[统一复验](scripts/confirm_unified_student.py)、[NoSL 审计](scripts/audit_unified_nosl.py)、[护栏回归](scripts/eval_stall_guard_regression.py)、[稳定贪心推理](scripts/stable_g2.py)、[三幕组合](scripts/eval_local_act1_boss.py) |
 | 维护与复现 | [运行时补丁](patches/)、[测试](tests/)、[接续说明](AGENTS.md) |
 
 ## 环境与早期路线

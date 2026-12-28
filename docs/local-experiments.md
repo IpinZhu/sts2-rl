@@ -61,9 +61,22 @@
 | 查看[前两幕精英战与第一幕战后选牌的接管对照](local-elite-cards.md) | `& .\scripts\start-entity-local.ps1 -Mode EliteCardsStatus` |
 | 查看[前两幕精英战学生的采集、蒸馏和独立评测](local-elite-distill.md) | `& .\scripts\start-entity-local.ps1 -Mode EliteStatus` |
 
+## 5. 防循环护栏与等参统一单模型（当前冻结基线）
+
+详见[防循环护栏与 `Unified-128x4` 完整报告](local-unified-128x4.md)。公共推理、语料与护栏逻辑已解耦到 `sts2_rl/local_core.py`、`sts2_rl/corpus.py` 和 `sts2_rl/stall_guard.py`，不修改既有冻结脚本。
+
+| 目的 | PowerShell 命令 |
+|---|---|
+| 复现防循环护栏回归与 256 种子独立无漂移对照 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_stall_guard_regression` |
+| 采集 576 种子 v0.115.0 整局教师与三幕基线双轨迹语料 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.collect_unified_whole_game` |
+| 训练单一等参网络 `Unified-128x4`（1,526,657 参数） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.train_unified_student` |
+| 2,048 种子配对首测与 128 局反序复跑核对 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_unified_student` 与 `--repeat` |
+| `Unified-128x4` 8 锚点 NoSL 隐状态扰动审计 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.audit_unified_nosl` |
+| 4,096 种子冻结复验与 128 局反序复跑核对 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.confirm_unified_student` |
+
 ## 如何核对结果
 
 - 输出保存在 `data/runs/`。每轮报告末尾列出对应目录。先看 `manifest.json` 的权重、运行时、代码和种子清单，再看 `progress.json` 和 `summary.json`。有些实验按分区分别记录。
 - 在相同开局上比较整局胜负。以每个实验的有效配对或完整三元组为分母，查阅 `excluded` 或未知终局记录。教师接管用于诊断，权重独立运行才计入学生成绩。
-- 复跑核对动作和终局，原始分数保持不变。最新精英战实验的首测与复验分别位于 `local-g2-v115-elite-distill-v1/pilot/` 和 `confirm/`。每个目录的 `pairs.csv` 是逐局对照，`diagnostics.json` 是分幕和资源统计。
+- 复跑核对动作和终局，原始分数保持不变。最新统一单模型实验的语料、训练、首测与 4,096 复验分别位于 `local-unified-v115-v1/` 下的 `corpus/`、`training-128x4/`、`pilot-128x4/` 与 `confirm-128x4/`，防循环回归位于 `local-stall-guard-v1/`。
 - 脚本按记录的摘要核对已有产物，部分旧实验还依赖当时的代码和运行时。保留原目录及已有环境。改变已冻结脚本、权重或游戏版本时，另建实验目录和清单。仓库不分发这些本机产物。
