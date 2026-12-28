@@ -73,6 +73,8 @@
 | 2,048 种子配对首测与 128 局反序复跑核对 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_unified_student` 与 `--repeat` |
 | `Unified-128x4` 8 锚点 NoSL 隐状态扰动审计 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.audit_unified_nosl` |
 | 4,096 种子冻结复验与 128 局反序复跑核对 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.confirm_unified_student` |
+| [同语料 `64×2` 容量消融训练与 1,024 种子三路评测](local-ablation-and-a10-probe.md) | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.train_ablation_64x2` 与 `scripts.eval_capacity_ablation` |
+| [512 种子铁甲战士 A10 三路零样本摸底](local-ablation-and-a10-probe.md) | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_a10_probe` |
 
 ## 如何核对结果
 
