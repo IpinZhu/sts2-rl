@@ -96,15 +96,18 @@
 | 构建并安装 Mod 到 Steam 目录 | `powershell -ExecutionPolicy Bypass -File .\scripts\install_live_mod.ps1` |
 | 启动本地 `Unified-128x4` 推理服务 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.serve_live_mod` |
 
-## 8. 铁甲战士 A10 跨进阶域迁移（`Unified-A0A10-128x4`）
+## 8. 铁甲战士 A10 跨进阶域迁移（R1/R2）与强底座 RQ2 搜索
 
-从冻结 `Unified-128x4.pt` 热启动，采集 768+96 种子 A10 双轨迹（教师 + 冻结 `Unified-128x4`）与 256+64 种子 A0 锚点语料，按 12 分层（75% A10 / 25% A0）联合蒸馏单一等参模型 `Unified-A0A10-128x4`，并在独立 1,024 A10 + 1,024 A0 种子上做严格 NoSL 配对评测与 128 局反序复跑核对。支持在远程 Linux 服务器（默认 `--envs 16` 适配 16 GB 内存）与本机运行。
+详见 [A10 跨进阶域迁移与强底座 RQ2 报告](local-a10-unified.md)。第一轮（R1 `Unified-A0A10-128x4`）从冻结 `Unified-128x4.pt` 热启动完成 A10 `24.24% → 50.93%` 与 A0 `90.22% → 93.84%`；第二轮（R2 `Unified-A0A10-R2-128x4`）在本机以 R1 在策略采集 1,152 种子 A10 DAgger 语料并合并本机 A0 锚点，进一步推进至 A10 `56.25%`（`LZNE` 1,024）/ A0 `95.80%`（`LZNC` 1,024）；叠加严格 NoSL `scout_fast` 搜索后达到 A0 `97.06%`（`p = 0.0414`）/ A10 `58.24%`。
 
 | 目的 | 命令 |
 |---|---|
 | Windows 一键同步 v0.115.0 运行时与冻结权重到服务器并自检 | `powershell -ExecutionPolicy Bypass -File .\scripts\sync_v115_to_server.ps1` |
-| 远程 Linux 服务器冒烟验证 / 后台启动全流程 / 查进度 | `./scripts/run_server_a10_migration.sh smoke` / `start 16` / `status` |
-| 分步运行（Linux 或 Windows） | `python -X utf8 -u -m scripts.collect_a10_migration_corpus` / `scripts.train_a10_unified` / `scripts.eval_a10_unified --mode both --repeat` |
+| 远程 Linux 服务器 R1 冒烟 / 后台启动 / 查进度 | `./scripts/run_server_a10_migration.sh smoke` / `start 16` / `status` |
+| R1 分步运行（Linux 或 Windows） | `python -X utf8 -u -m scripts.collect_a10_migration_corpus` / `scripts.train_a10_unified` / `scripts.eval_a10_unified --mode both --repeat` |
+| R2 在策略 A10 DAgger 采集（1,152 种子）与训练（20,480 步） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.collect_a10_dagger_r2 --envs 32` 与 `scripts.train_a10_unified_r2` |
+| R2 vs R1 1,024 A10 + 1,024 A0 配对评测与 128 局反序核对 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_a10_unified_r2 --mode both --repeat` |
+| 强底座 R2 叠加 RQ2 严格 NoSL 搜索（512 A10 + 512 A0） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_rq2_on_strong --mode both --preset scout_fast --width 24` |
 
 ## 如何核对结果
 
