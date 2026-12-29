@@ -103,7 +103,7 @@ echo "BASE_STATUS=`$base_ok R2_STATUS=`$r2_ok"
 
 # ---- 3. 拉取最新 Git 代码 ----
 Step "3/4" "在服务器执行 git pull --ff-only ..."
-& ssh @SshOpts $Target "set -e; cd $RemoteRepo; git fetch origin; git pull --ff-only origin master; chmod +x scripts/run_server_a10_migration.sh scripts/run_server_teacher_free_ppo.sh"
+& ssh @SshOpts $Target "set -e; cd $RemoteRepo; git fetch origin; git pull --ff-only origin master; chmod +x scripts/run_server_a10_migration.sh scripts/run_server_teacher_free_ppo.sh scripts/run_server_teacher_free_rest.sh"
 if ($LASTEXITCODE -ne 0) { throw "服务器 git pull 失败（如服务器有未提交改动请先处理）" }
 
 # ---- 4. 远端 GPU + .NET 9 + v0.115.0 引擎与 R2 权重自检 ----
@@ -128,9 +128,9 @@ print('SERVER_READY', info['gpu_info'], 'dotnet=', args.dotnet, 'A10_actions=', 
 ($VerifyCmd -replace "`r`n", "`n") | & ssh @SshOpts $Target "bash -s"
 if ($LASTEXITCODE -ne 0) { throw "远端自检失败，请查看上方报错" }
 
-Write-Host "`n=== 服务器已就绪！登录服务器启动纯无教师在线 RL 即可 ===" -ForegroundColor Green
+Write-Host "`n=== 服务器已就绪！登录服务器启动纯无教师在线 RL v2 即可 ===" -ForegroundColor Green
 Write-Host "  ssh -p $Port $Target" -ForegroundColor Yellow
 Write-Host "  cd $RemoteRepo" -ForegroundColor Yellow
-Write-Host "  ./scripts/run_server_teacher_free_ppo.sh smoke    # 先跑 ~1-2 分钟冒烟验证" -ForegroundColor Yellow
-Write-Host "  ./scripts/run_server_teacher_free_ppo.sh start    # 后台启动完整 2 阶段（120 轮纯无教师 RL + 1024 A10/A0 独立配对评测）" -ForegroundColor Yellow
-Write-Host "  ./scripts/run_server_teacher_free_ppo.sh status   # 随时查看验证曲线与进度" -ForegroundColor Yellow
+Write-Host "  ./scripts/run_server_teacher_free_rest.sh smoke    # 先跑 ~1-2 分钟冒烟验证" -ForegroundColor Yellow
+Write-Host "  ./scripts/run_server_teacher_free_rest.sh start    # 后台启动完整 2 阶段（16 轮 ReST-EM + Exact-Fork DPO + 1024 A10/A0 盲测）" -ForegroundColor Yellow
+Write-Host "  ./scripts/run_server_teacher_free_rest.sh status   # 随时查看每轮贪心验证曲线与进度" -ForegroundColor Yellow

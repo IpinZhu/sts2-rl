@@ -109,15 +109,17 @@
 | R2 vs R1 1,024 A10 + 1,024 A0 配对评测与 128 局反序核对 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_a10_unified_r2 --mode both --repeat` |
 | 强底座 R2 叠加 RQ2 严格 NoSL 搜索（512 A10 + 512 A0） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_rq2_on_strong --mode both --preset scout_fast --width 24` |
 
-## 9. 纯无教师在线整局强化学习（`Unified-A0A10-RL-128x4`）
+## 9. 纯无教师在线整局强化学习（v1 诊断与 v2 `ReST-EM + Exact-Fork DPO`）
 
-从 `Unified-A0A10-R2-128x4.pt` 热启动，**全程零教师模型加载或查询**，仅用严格 NoSL 公开观测与整局胜负回报，通过同种子 `G=4` 对比基线（Group-RLOO，保持共享前缀精确零抵消）+ 双时钟 GAE（`sts2_rl/teacher_free_ppo.py`）+ 独立公开价值头（BCE）+ 初始学生反向 KL 锚定，在远程 Linux 服务器上完成 120 轮在线更新（4 轮价值头预热 + 116 轮 PPO，共 9,600 局在线完整对局），并在未见过的 1,024 A10（`RLPE`）+ 1,024 A0（`RLPC`）独立种子上执行配对评测与 128 局反序复跑核对。
+从 `Unified-A0A10-R2-128x4.pt` 热启动，**全程零教师模型加载或查询**，仅用严格 NoSL 公开观测与整局胜负回报：
+- **v1 诊断（`scripts/train_a10_teacher_free_ppo.py`）**：全步 `T=0.60` PPO 在远程服务器跑至 83 轮时将 `T=0.60` 采样胜率由 `~40%` 抬升至 `~48–50%` 且保持 A0 `96.09%` 零遗忘，但贪心验证从 `56.64%` 降至 `47.66%`（三幕 Boss `69.71% → 59.22%`），定位出全步高温探索与贪心目标失配。
+- **v2 方案（`Unified-A0A10-RL2-128x4`，`sts2_rl/teacher_free_rest.py`）**：改为去重聚焦分岔探索（`action_equiv_key`，`p_group < 0.65, min_p >= 0.20, Top-3`，本机 32 种子探针采样胜率 `52.1%` 紧贴贪心 `53.1%` 且翻盘 `60%` 贪心败局），每轮 `128 A10 × 4 + 32 A0 × 2 = 576` 局自博弈，采用软目标 ReST-EM + 精确同状态首次分岔 DPO + 双 KL 锚定，每轮后做 256 A10 + 256 A0 贪心验证与软回滚保护，共 16 轮（9,216 局），结束后在全新盲测集 `1,024 A10 (RL2E) + 1,024 A0 (RL2C)` 配对评测与 128 局反序复跑核对。
 
 | 目的 | 命令 |
 |---|---|
 | Windows 一键增量同步 `Unified-A0A10-R2-128x4.pt`、拉取最新代码并自检服务器 | `powershell -ExecutionPolicy Bypass -File .\scripts\sync_v115_to_server.ps1` |
-| 远程 Linux 服务器端到端冒烟 / 后台全量启动 / 查看验证曲线与进度 / 优雅暂停 | `./scripts/run_server_teacher_free_ppo.sh smoke` / `start 16` / `status` / `stop` |
-| 分步运行（Linux 或 Windows） | `python -X utf8 -u -m scripts.train_a10_teacher_free_ppo --envs 16` 与 `scripts.eval_a10_teacher_free_ppo --mode both --repeat --envs 16` |
+| 远程 Linux 服务器 v2 冒烟 / 后台全量启动 / 查看每轮贪心曲线 / 优雅暂停 | `./scripts/run_server_teacher_free_rest.sh smoke` / `start 16` / `status` / `stop` |
+| 分步运行（Linux 或 Windows） | `python -X utf8 -u -m scripts.train_a10_teacher_free_rest --envs 16` 与 `scripts.eval_a10_teacher_free_rest --mode both --repeat --envs 16` |
 
 ## 如何核对结果
 
