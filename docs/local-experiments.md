@@ -109,6 +109,16 @@
 | R2 vs R1 1,024 A10 + 1,024 A0 配对评测与 128 局反序核对 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_a10_unified_r2 --mode both --repeat` |
 | 强底座 R2 叠加 RQ2 严格 NoSL 搜索（512 A10 + 512 A0） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_rq2_on_strong --mode both --preset scout_fast --width 24` |
 
+## 9. 纯无教师在线整局强化学习（`Unified-A0A10-RL-128x4`）
+
+从 `Unified-A0A10-R2-128x4.pt` 热启动，**全程零教师模型加载或查询**，仅用严格 NoSL 公开观测与整局胜负回报，通过同种子 `G=4` 对比基线（Group-RLOO，保持共享前缀精确零抵消）+ 双时钟 GAE（`sts2_rl/teacher_free_ppo.py`）+ 独立公开价值头（BCE）+ 初始学生反向 KL 锚定，在远程 Linux 服务器上完成 120 轮在线更新（4 轮价值头预热 + 116 轮 PPO，共 9,600 局在线完整对局），并在未见过的 1,024 A10（`RLPE`）+ 1,024 A0（`RLPC`）独立种子上执行配对评测与 128 局反序复跑核对。
+
+| 目的 | 命令 |
+|---|---|
+| Windows 一键增量同步 `Unified-A0A10-R2-128x4.pt`、拉取最新代码并自检服务器 | `powershell -ExecutionPolicy Bypass -File .\scripts\sync_v115_to_server.ps1` |
+| 远程 Linux 服务器端到端冒烟 / 后台全量启动 / 查看验证曲线与进度 / 优雅暂停 | `./scripts/run_server_teacher_free_ppo.sh smoke` / `start 16` / `status` / `stop` |
+| 分步运行（Linux 或 Windows） | `python -X utf8 -u -m scripts.train_a10_teacher_free_ppo --envs 16` 与 `scripts.eval_a10_teacher_free_ppo --mode both --repeat --envs 16` |
+
 ## 如何核对结果
 
 - 输出保存在 `data/runs/`。每轮报告末尾列出对应目录。先看 `manifest.json` 的权重、运行时、代码和种子清单，再看 `progress.json` 和 `summary.json`。有些实验按分区分别记录。
