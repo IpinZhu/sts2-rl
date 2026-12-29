@@ -108,9 +108,12 @@ import json, sys
 h = json.load(open(sys.argv[1]))
 b = h.get("best") or {}
 for v in h.get("validations", []):
-    a10, a0 = v["a10"], v["a0"]
-    mark = "  <-- BEST" if b.get("update") == v["update"] else ""
-    print(f"  upd={v[\"update\"]:3d}: A10={a10[\"won\"]:3d}/{a10[\"complete\"]:3d} ({a10[\"win_rate_pp\"]:5.2f}%, Boss={a10[\"final_win_rate_pp\"]:5.2f}%) | A0={a0[\"won\"]:3d}/{a0[\"complete\"]:3d} ({a0[\"win_rate_pp\"]:5.2f}%){mark}")
+    u, a10, a0 = v["update"], v["a10"], v["a0"]
+    mark = "  <-- BEST" if b.get("update") == u else ""
+    print("  upd=%3d: A10=%3d/%3d (%5.2f%%, Boss=%5.2f%%) | A0=%3d/%3d (%5.2f%%)%s" % (
+        u, a10["won"], a10["complete"], a10["win_rate_pp"], a10["final_win_rate_pp"],
+        a0["won"], a0["complete"], a0["win_rate_pp"], mark,
+    ))
 ' "$OUT_DIR/training/history.json"
     fi
     for s in "$OUT_DIR/eval-a10-1024/summary.json" "$OUT_DIR/eval-a0-1024/summary.json"; do
