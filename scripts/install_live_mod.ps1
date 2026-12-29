@@ -97,6 +97,9 @@ New-Item -ItemType Directory -Path $ModInstallDir -Force | Out-Null
 Copy-Item (Join-Path $OutDir "Sts2RlBridge.dll") $ModInstallDir -Force
 Copy-Item (Join-Path $OutDir "Sts2RlBridge.json") $ModInstallDir -Force
 Copy-Item (Join-Path $OutDir "vocab.txt") $ModInstallDir -Force
+if (Test-Path (Join-Path $OutDir "no_downside_relics.txt")) {
+    Copy-Item (Join-Path $OutDir "no_downside_relics.txt") $ModInstallDir -Force
+}
 if (Test-Path (Join-Path $OutDir "aliases.txt")) {
     Copy-Item (Join-Path $OutDir "aliases.txt") $ModInstallDir -Force
 }

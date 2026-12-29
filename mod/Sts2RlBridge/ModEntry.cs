@@ -29,6 +29,7 @@ public static class ModEntry
             string modDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".";
             string vocabPath = Path.Combine(modDir, "vocab.txt");
             Vocab.Load(vocabPath);
+            RewardsFlow.LoadNoDownside(Path.Combine(modDir, "no_downside_relics.txt"));
             Observation.FormatOverride = Observation.FormatIron2; // Format 28 matching Unified-128x4
             Observation.RouteSummary = true;
             Observation.Privileged = false;

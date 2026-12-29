@@ -891,6 +891,35 @@ public sealed class LiveDecisionBuilder
             .Where(p => !(p.Reward is PotionReward && !me.HasOpenPotionSlots))
             .ToList();
 
+        // Exact Sts2Headless RewardsFlow parity (AutoGold & AutoRelics):
+        // Models were trained with GoldReward and standalone no-downside RelicReward auto-claimed by engine.
+        var autoGold = available.FirstOrDefault(p => p.Reward is GoldReward);
+        if (autoGold.Reward is GoldReward gr)
+        {
+            var bCap = autoGold.Btn;
+            var gd = new Decision(DecisionKind.Rewards) { Context = "自动领金币" };
+            gd.Add(ActionKind.TakeReward, $"领 {gr.Amount} 金币", () =>
+            {
+                bCap.ForceClick();
+                return Task.CompletedTask;
+            }, a: gr);
+            return new BuiltDecision(gd, $"第 {state.CurrentActIndex + 1} 幕 {state.TotalFloor} 层 · 领金币", AutoImmediate: true);
+        }
+
+        var autoRelic = available.FirstOrDefault(p =>
+            p.Reward is RelicReward rr && rr.ParentRewardSet == null && RewardsFlow.IsNoDownside(rr.Relic));
+        if (autoRelic.Reward is RelicReward freeRel)
+        {
+            var bCap = autoRelic.Btn;
+            var rd = new Decision(DecisionKind.Rewards) { Context = "自动领遗物" };
+            rd.Add(ActionKind.TakeReward, "领遗物 " + ModelTitle(freeRel.Relic), () =>
+            {
+                bCap.ForceClick();
+                return Task.CompletedTask;
+            }, a: freeRel);
+            return new BuiltDecision(rd, $"第 {state.CurrentActIndex + 1} 幕 {state.TotalFloor} 层 · 领遗物", AutoImmediate: true);
+        }
+
         RewardsFlow.Pending = new PendingRewards
         {
             Set = set,
@@ -1351,6 +1380,18 @@ public sealed class LiveDecisionBuilder
         var col = Field<NTreasureRoomRelicCollection>(room, "_relicCollection");
         if (colOpen && col != null && col.HoldersInUse.Count > 0)
         {
+            // Exact Sts2Headless AutoRelics parity: single standalone no-downside treasure relic is auto-taken
+            if (col.HoldersInUse.Count == 1 && col.HoldersInUse[0].Relic?.Model is { } singleRel && RewardsFlow.IsNoDownside(singleRel))
+            {
+                var hCap = col.HoldersInUse[0];
+                var td = new Decision(DecisionKind.Treasure) { Context = "自动拿宝箱遗物" };
+                td.Add(ActionKind.PickRelic, "拿 " + ModelTitle(singleRel), () =>
+                {
+                    hCap.ForceClick();
+                    return Task.CompletedTask;
+                }, a: singleRel);
+                return new BuiltDecision(td, $"第 {state.CurrentActIndex + 1} 幕 {state.TotalFloor} 层 · 宝箱遗物", AutoImmediate: true);
+            }
             var d = new Decision(DecisionKind.Treasure) { Context = "宝箱遗物" };
             foreach (var holder in col.HoldersInUse)
             {

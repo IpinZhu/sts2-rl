@@ -86,6 +86,20 @@ public static class RewardsFlow
     public static RewardsSet? ActiveSet { get; set; }
     public static HashSet<Reward>? ActiveAttempted { get; set; }
     public static Reward? ActiveChoice { get; set; }
+    public static HashSet<string> NoDownside { get; } = new(StringComparer.Ordinal);
+
+    public static void LoadNoDownside(string path)
+    {
+        NoDownside.Clear();
+        if (!File.Exists(path)) return;
+        foreach (string raw in File.ReadAllLines(path))
+        {
+            string line = raw.Trim();
+            if (line.Length > 0 && !line.StartsWith('#')) NoDownside.Add(line);
+        }
+    }
+
+    public static bool IsNoDownside(RelicModel? r) => r != null && NoDownside.Contains(r.Id.Entry);
 
     public static IEnumerable<Reward> Unclaimed(RewardsSet set, HashSet<Reward>? attempted, Reward? exclude) =>
         set.Rewards.Where(r => !r.SuccessfullySelected && r != exclude && (attempted == null || !attempted.Contains(r)));

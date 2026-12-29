@@ -34,6 +34,7 @@
   <ItemGroup>
     <None Include="Sts2RlBridge.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(Sts2HeadlessEngineDir)/catalog/vocab.txt" Link="vocab.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(Sts2HeadlessEngineDir)/catalog/no_downside_relics.txt" Link="no_downside_relics.txt" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(Sts2HeadlessEngineDir)/catalog/no_downside_relics.txt')" />
     <None Include="$(Sts2HeadlessEngineDir)/catalog/aliases.txt" Link="aliases.txt" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(Sts2HeadlessEngineDir)/catalog/aliases.txt')" />
   </ItemGroup>
 

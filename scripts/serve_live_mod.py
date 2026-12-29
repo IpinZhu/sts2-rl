@@ -258,6 +258,7 @@ def main():
         expected_sha=expected_sha,
         device=opt.device,
         use_guard=not opt.no_guard,
+        model_label=opt.model.stem,
     )
     server = LiveModServer(advisor, host=opt.host, port=opt.port, verbose=True)
     try:
