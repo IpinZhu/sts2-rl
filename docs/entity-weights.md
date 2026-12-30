@@ -8,6 +8,7 @@
 
 | 用途 | 规格 | 文件 | SHA-256 |
 |---|---|---|---|
+| **严格 NoSL 公开价值网络 `PublicValue-128x4`（零教师）** | `128×4`（1.48M） | `local-value-mpc-v1/training-v2/PublicValue-128x4.pt` | `bf36b1954c88a2dc8aa63e175c55a156a17839d4e529c7604b635cb62db63899` |
 | **跨进阶 R2 强候选 `Unified-A0A10-R2-128x4`** | `128×4`（1.53M） | `local-a10-unified-r2-v1/training/Unified-A0A10-R2-128x4.pt` | `f171c944c842d2c50e359e642b3abea53370ccef377d7d5c5857335773edac1b` |
 | **跨进阶 R1 候选 `Unified-A0A10-128x4`** | `128×4`（1.53M） | `local-a10-unified-v1/training/Unified-A0A10-128x4.pt` | `f0e63e16222df30e5d84067a3781812ae057dad674de328004074901186b0c6d` |
 | **整局统一基线（冻结）** | `128×4`（1.53M） | `local-unified-v115-v1/training-128x4/Unified-128x4.pt` | `8237a1649dbc85c62625db7bfa0d93bddfc09c281a10fe9583ecb12d5c347155` |

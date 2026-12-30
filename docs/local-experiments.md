@@ -121,6 +121,17 @@
 | 远程 Linux 服务器 v2 冒烟 / 后台全量启动 / 查看每轮贪心曲线 / 优雅暂停 | `./scripts/run_server_teacher_free_rest.sh smoke` / `start 16` / `status` / `stop` |
 | 分步运行（Linux 或 Windows） | `python -X utf8 -u -m scripts.train_a10_teacher_free_rest --envs 16` 与 `scripts.eval_a10_teacher_free_rest --mode both --repeat --envs 16` |
 
+## 10. 无教师公开价值网络与价值引导随机 MPC（`PublicValue-128x4`）
+
+详见[无教师公开价值网络与价值引导随机 MPC 报告](local-value-mpc.md)。零教师自博弈采集 11,520 局（2,769,078 条公开状态），两阶段防过拟合训练多任务 `EntityValueNet`（`PublicValue-128x4.pt`，三幕双 Boss `AUROC=0.9012, ECE=1.27%`），通过局外 `branch` 未来隔离与动态池反序确定性审计，在 512 种子 A0 盲测以 `1.5×` 耗时取得 `95.70% → 96.48%`（`+4/-0` 零回退），A10 盲测进三幕 `+9` 但因火堆血量偏置总胜 `57.23% → 56.64%`（`p=0.845`）。
+
+| 目的 | PowerShell 命令 |
+|---|---|
+| 采集 11,520 局零教师自博弈价值语料（5 分片可断点续采） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.collect_value_corpus --envs 28` |
+| 两阶段防过拟合训练多任务公开价值网络 `PublicValue-128x4.pt` | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.train_public_value_net` |
+| 局外 `branch` + 战斗 `reseed` 零根污染与反序确定性 NoSL 审计 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.audit_value_mpc_nosl` |
+| 64 种子消融校准与 512 种子 A10/A0 盲测（如 `ooc_noshop`） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_value_mpc --mode a10 --preset ooc_noshop --width 28` |
+
 ## 如何核对结果
 
 - 输出保存在 `data/runs/`。每轮报告末尾列出对应目录。先看 `manifest.json` 的权重、运行时、代码和种子清单，再看 `progress.json` 和 `summary.json`。有些实验按分区分别记录。
