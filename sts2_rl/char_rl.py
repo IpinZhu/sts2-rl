@@ -225,7 +225,9 @@ class MultiModeActorCritic(nn.Module):
         nn.init.zeros_(head[-1].bias)
         return head
 
-    def forward(self, *batch) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def forward(
+        self, *batch, detach_critic: bool = True
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         captured: list[torch.Tensor] = []
         handle = self.policy.pool.register_forward_hook(
             lambda _module, _inputs, output: captured.append(output)
@@ -236,7 +238,7 @@ class MultiModeActorCritic(nn.Module):
             handle.remove()
         if len(captured) != 1:
             raise RuntimeError(f"Expected 1 entity pool call, got {len(captured)}")
-        state = captured[0].detach()
+        state = captured[0].detach() if detach_critic else captured[0]
         v_run = self.value_run(state).squeeze(-1)
         v_combat = self.value_combat(state).squeeze(-1)
         return logits, v_run, v_combat
@@ -358,6 +360,8 @@ def build_ppo_samples(
     run_floors: list[int] = []
     run_returns: list[float] = []
     combat_wins, combat_total = 0, 0
+    prog_combat_wins, prog_combat_total = 0, 0
+    real_boss_wins, real_boss_total = 0, 0
     combat_returns: list[float] = []
     v_err_run: list[float] = []
     v_err_combat: list[float] = []
@@ -375,7 +379,14 @@ def build_ppo_samples(
             run_returns.append(ep.total_reward)
         else:
             combat_total += 1
-            combat_wins += int(ep.outcome == "won")
+            won_c = int(ep.outcome == "won")
+            combat_wins += won_c
+            if ep.combat_slot == "prog":
+                prog_combat_total += 1
+                prog_combat_wins += won_c
+            elif ep.combat_slot.startswith("real_boss"):
+                real_boss_total += 1
+                real_boss_wins += won_c
             combat_returns.append(ep.total_reward)
 
         if not ep.steps:
@@ -456,6 +467,12 @@ def build_ppo_samples(
         combat_total=combat_total,
         combat_wins=combat_wins,
         combat_win_rate=combat_wins / max(1, combat_total),
+        prog_combat_total=prog_combat_total,
+        prog_combat_wins=prog_combat_wins,
+        prog_combat_win_rate=prog_combat_wins / max(1, prog_combat_total) if prog_combat_total else None,
+        real_boss_total=real_boss_total,
+        real_boss_wins=real_boss_wins,
+        real_boss_win_rate=real_boss_wins / max(1, real_boss_total) if real_boss_total else None,
         combat_avg_return=float(np.mean(combat_returns)) if combat_returns else 0.0,
         excluded=dict(excluded),
         total_samples=len(samples),
@@ -802,6 +819,7 @@ def ppo_update_multimode(
     target_kl: float = 0.025,
     temperature: float = 1.0,
     warmup: bool = False,
+    shared_critic: bool = False,
     rng_seed: int = 0,
 ) -> dict:
     """Micro-batched clipped PPO with split macro/combat entropy & dual value heads."""
@@ -848,7 +866,8 @@ def ppo_update_multimode(
             for grp in micro_indices(samples, mb):
                 idx = torch.tensor(grp, dtype=torch.long, device=device)
                 batch = tuple(t.to(device) for t in collate_public([samples[i].step.position for i in grp]))
-                logits, v_run, v_combat = model(*batch)
+                detach_critic = bool(warmup or (not shared_critic))
+                logits, v_run, v_combat = model(*batch, detach_critic=detach_critic)
 
                 run_m = is_run[idx]
                 v_pred = torch.where(run_m, v_run, v_combat)

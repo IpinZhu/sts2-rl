@@ -175,6 +175,8 @@ def parse_args():
     p.add_argument("--mix-fraction", type=float, default=0.25)
     p.add_argument("--mix-elite-share", type=float, default=0.30)
     p.add_argument("--shaping-scale-init", type=float, default=1.0)
+    p.add_argument("--victory-reward", type=float, default=2.0)
+    p.add_argument("--shared-critic", action="store_true", help="Allow value heads to backprop into EntityStudent trunk after warmup")
     p.add_argument("--anneal-start", type=float, default=60.0)
     p.add_argument("--anneal-end", type=float, default=90.0)
     p.add_argument("--combat-decay-end", type=float, default=85.0)
@@ -249,7 +251,7 @@ def main() -> None:
         layers=cli.layers,
         seed=cli.seed,
     )
-    reward_cfg = RewardConfig()
+    reward_cfg = RewardConfig(victory_reward=float(cli.victory_reward))
     arm_name = f"{character.title()}A{asc}_TF_PPO_{policy.width}x{policy.layers}"
 
     plan = dict(
@@ -283,6 +285,8 @@ def main() -> None:
             mix_fraction=cli.mix_fraction,
             mix_elite_share=cli.mix_elite_share,
             shaping_scale_init=cli.shaping_scale_init,
+            victory_reward=cli.victory_reward,
+            shared_critic=bool(cli.shared_critic),
             anneal_start=cli.anneal_start,
             anneal_end=cli.anneal_end,
             combat_decay_end=cli.combat_decay_end,
@@ -552,6 +556,7 @@ def main() -> None:
                     target_kl=cli.target_kl,
                     temperature=1.0,
                     warmup=is_warmup,
+                    shared_critic=bool(cli.shared_critic),
                     rng_seed=cli.seed + upd * 7919,
                 )
                 upd_s = time.monotonic() - t_upd
@@ -560,9 +565,9 @@ def main() -> None:
                 total_combat_games += adv_stats["combat_total"]
                 total_decisions_all += int(roll_meta["total_decisions"])
 
-                # Adapt combat curriculum difficulty smoothly based on combat win rate.
-                if adv_stats["combat_total"] >= 16:
-                    cwr = adv_stats["combat_win_rate"]
+                # Adapt combat curriculum difficulty smoothly using ONLY non-boss `prog` slot fights.
+                if adv_stats["prog_combat_total"] >= 8 and adv_stats["prog_combat_win_rate"] is not None:
+                    cwr = adv_stats["prog_combat_win_rate"]
                     if cwr > 0.58:
                         combat_progress = min(1.0, combat_progress + 0.04)
                     elif cwr < 0.38:
@@ -588,7 +593,12 @@ def main() -> None:
                 append_jsonl(metrics_path, row)
 
                 tag = "WARM" if is_warmup else "PPO "
-                rb_str = f" rb={real_boss_used}/{boss_pool.sizes()[2]}" if boss_pool is not None else ""
+                if boss_pool is not None:
+                    rb_wr = adv_stats["real_boss_win_rate"]
+                    rb_wr_s = f"={100*rb_wr:4.1f}%" if rb_wr is not None else ""
+                    rb_str = f" rb={adv_stats['real_boss_wins']}/{adv_stats['real_boss_total']}{rb_wr_s}[{boss_pool.sizes()[2]}]"
+                else:
+                    rb_str = ""
                 print(
                     f"[upd {upd:3d}/{cli.updates} {tag}] "
                     f"run={adv_stats['run_wins']:2d}/{adv_stats['run_total']:2d} ({100*adv_stats['run_win_rate']:4.1f}% "

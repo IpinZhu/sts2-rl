@@ -151,12 +151,19 @@ class TestCharRL(unittest.TestCase):
         self.assertEqual(v_run.shape, (6,))
         self.assertEqual(v_combat.shape, (6,))
 
-        # Critic backward must produce ZERO gradients on policy trunk.
+        # Detached critic backward must produce ZERO gradients on policy trunk.
         (v_run.square().mean() + v_combat.square().mean()).backward()
         for p in ac.policy.parameters():
             self.assertIsNone(p.grad)
         self.assertTrue(any(p.grad is not None for p in ac.value_run.parameters()))
         self.assertTrue(any(p.grad is not None for p in ac.value_combat.parameters()))
+
+        # Shared critic (detach_critic=False) MUST propagate finite gradients into policy trunk.
+        ac.zero_grad(set_to_none=True)
+        _l2, v_run_s, v_cmb_s = ac(*batch, detach_critic=False)
+        (v_run_s.square().mean() + v_cmb_s.square().mean()).backward()
+        self.assertTrue(any(p.grad is not None and torch.isfinite(p.grad).all() for p in ac.policy.parameters()))
+        ac.zero_grad(set_to_none=True)
 
         # Build mixed episodes (including one truncated that must be excluded).
         eps = [
@@ -216,16 +223,18 @@ class TestCharRL(unittest.TestCase):
         self.assertEqual(stats["bucket_counts"], {"run_combat": 2, "run_macro": 1, "curriculum_combat": 2})
 
         opt = torch.optim.AdamW(ac.parameters(), lr=1e-3)
-        # Warmup must leave policy weights bit-exact untouched.
-        ppo_update_multimode(ac, opt, samples, device="cpu", epochs=2, minibatch=5, warmup=True)
+        # Warmup must leave policy weights bit-exact untouched even when shared_critic=True.
+        ppo_update_multimode(ac, opt, samples, device="cpu", epochs=2, minibatch=5, warmup=True, shared_critic=True)
         for k, v in ac.policy.state_dict().items():
             self.assertTrue(torch.equal(v, init_state[k]), f"Warmup mutated {k}")
 
-        # Active PPO step updates policy cleanly with finite metrics.
-        res = ppo_update_multimode(ac, opt, samples, device="cpu", epochs=2, minibatch=5, warmup=False)
+        # Active PPO step with shared_critic=True updates policy cleanly with finite metrics.
+        res = ppo_update_multimode(ac, opt, samples, device="cpu", epochs=2, minibatch=5, warmup=False, shared_critic=True)
         for key in ("policy_loss", "value_loss", "value_loss_run", "value_loss_combat", "approx_kl"):
             self.assertTrue(math.isfinite(res[key]), f"Non-finite {key}")
         self.assertTrue(any(not torch.equal(v, init_state[k]) for k, v in ac.policy.state_dict().items()))
+        self.assertEqual(stats["prog_combat_total"], 1)
+        self.assertEqual(stats["prog_combat_wins"], 0)
 
     def test_schedule_and_disjoint_seeds_and_checkpoint_roundtrip(self) -> None:
         sh0, cf0 = compute_schedule(25.0, init_combat_fraction=0.35, anneal_start=60.0, anneal_end=90.0, combat_decay_end=85.0)
