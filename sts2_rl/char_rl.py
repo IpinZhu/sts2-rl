@@ -206,7 +206,13 @@ class CombatRewardTracker:
         self.start_potions = int(first_frame.potions)
         self.is_boss = bool(first_frame.is_boss)
         self.start_bosses_won = int(first_frame.bosses_won_in_act)
+        self.max_bosses_won = self.start_bosses_won
         self.is_chain = int(first_frame.bosses_left_in_act) >= 2
+
+    def observe(self, frame: FrameSnapshot) -> None:
+        """Track intermediate chain progress (terminal death frame may clear header[24])."""
+        if int(frame.bosses_won_in_act) > self.max_bosses_won:
+            self.max_bosses_won = int(frame.bosses_won_in_act)
 
     def terminal(self, last_frame: FrameSnapshot, outcome: str) -> float:
         cfg = self.cfg
@@ -216,7 +222,8 @@ class CombatRewardTracker:
         else:
             # In A10 Act 3 Double-Boss chains, beating Boss 1 before losing Boss 2
             # receives explicit partial credit rather than looking identical to Boss 1 death.
-            if self.is_chain and int(last_frame.bosses_won_in_act) > self.start_bosses_won:
+            won_so_far = max(self.max_bosses_won, int(last_frame.bosses_won_in_act))
+            if self.is_chain and won_so_far > self.start_bosses_won:
                 base = cfg.combat_chain_partial_reward
             else:
                 base = cfg.combat_lose_reward
@@ -613,8 +620,11 @@ class BossSnapshotPool:
             return
         enc1 = self._enc_name(boss_ids[0])
         enc2 = self._enc_name(boss_ids[1])
-        if is_second_boss and act == 2 and enc1:
-            self.second_boss.append((player_snapshot, enc1, enc2))
+        # In Format-28 (`Header.cs`), `boss_ids[0]` is always Act Boss 1 and `boss_ids[1]`
+        # is always Act Boss 2 (even during Boss 2). So for `second_boss`, the active
+        # encounter is `enc2` and `prev_encounter` is `enc1`.
+        if is_second_boss and act == 2 and enc2:
+            self.second_boss.append((player_snapshot, enc2, enc1))
             self.captured_total += 1
         elif act in self.by_act:
             self.by_act[act].append((player_snapshot, enc1, enc2))
@@ -836,6 +846,9 @@ def rollout_mixed_batch(
                             )
                         except Exception:
                             pass
+                elif status is None and sp.mode == "combat":
+                    assert isinstance(tracker, CombatRewardTracker)
+                    tracker.observe(snap)
 
             if status is not None:
                 ep_info = arch.episode(game, status, reason)

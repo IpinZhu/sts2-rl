@@ -284,13 +284,13 @@ class TestCharRL(unittest.TestCase):
         self.assertEqual(sp_chain["encounter"], "BOSS_A")
         self.assertEqual(sp_chain["next_encounter"], "BOSS_B")
         self.assertEqual(sp_chain["slot"], "real_boss_chain")
-        pool.add(2, '{"hp":45}', boss_ids=(3, 2), is_second_boss=True)
+        pool.add(2, '{"hp":45}', boss_ids=(2, 3), is_second_boss=True)
         sp_sec = pool.sample_spec(2, "IRONCLAD", 10, rng, 3, prefer_chain=True, second_boss_share=1.0)
         self.assertEqual(sp_sec["encounter"], "BOSS_B")
         self.assertEqual(sp_sec["prev_encounter"], "BOSS_A")
         self.assertEqual(sp_sec["slot"], "real_boss_second")
 
-        # Verify A10 Act 3 Boss 1 milestone + chain partial reward.
+        # Verify A10 Act 3 Boss 1 milestone + chain partial reward (even if terminal frame zeroes header[24]).
         cfg_a10 = RewardConfig(victory_reward=4.0, act3_boss1_reward=1.5, hp_potential_coef=0.0, combat_chain_partial_reward=0.5)
         tr_a10 = RunRewardTracker(
             FrameSnapshot(2, 49, 70, 80, True, True, 5, 2, bosses_won_in_act=0, bosses_left_in_act=2),
@@ -302,12 +302,17 @@ class TestCharRL(unittest.TestCase):
             FrameSnapshot(2, 49, 70, 80, True, True, 5, 2, bosses_won_in_act=0, bosses_left_in_act=2),
             cfg_a10,
         )
+        tr_cmb.observe(FrameSnapshot(2, 50, 50, 80, True, True, 5, 1, bosses_won_in_act=1, bosses_left_in_act=1))
         r_partial = tr_cmb.terminal(
-            FrameSnapshot(2, 50, 0, 80, True, True, 5, 1, bosses_won_in_act=1, bosses_left_in_act=1),
+            FrameSnapshot(2, 50, 0, 80, False, False, 5, 1, bosses_won_in_act=0, bosses_left_in_act=0),
             "lost",
         )
-        r_fail1 = tr_cmb.terminal(
-            FrameSnapshot(2, 49, 0, 80, True, True, 5, 1, bosses_won_in_act=0, bosses_left_in_act=2),
+        tr_cmb_fail1 = CombatRewardTracker(
+            FrameSnapshot(2, 49, 70, 80, True, True, 5, 2, bosses_won_in_act=0, bosses_left_in_act=2),
+            cfg_a10,
+        )
+        r_fail1 = tr_cmb_fail1.terminal(
+            FrameSnapshot(2, 49, 0, 80, False, False, 5, 1, bosses_won_in_act=0, bosses_left_in_act=0),
             "lost",
         )
         self.assertGreater(r_partial, r_fail1 + 1.0)
