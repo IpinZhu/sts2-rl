@@ -132,6 +132,16 @@
 | 局外 `branch` + 战斗 `reseed` 零根污染与反序确定性 NoSL 审计 | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.audit_value_mpc_nosl` |
 | 64 种子消融校准与 512 种子 A10/A0 盲测（如 `ooc_noshop`） | `& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.eval_value_mpc --mode a10 --preset ooc_noshop --width 28` |
 
+## 11. 全角色严格 NoSL 纯无教师多模式 PPO（`DEFECT` / `REGENT` / `SILENT`）
+
+详见[全角色纯无教师多模式 RL 报告](local-multichar-teacher-free.md)。基于通用引擎 [`sts2_rl/char_rl.py`](../sts2_rl/char_rl.py)（混合战斗课程 + 整局公开塑形 + 真实牌组 Boss 快照池 + Shared Actor-Critic），**全程零外部教师、零特权特征**，在 512 独立盲测种子（零截断、`64/64` 反序一致）上验证三位新角色 A0 显著突破：`DEFECT` `10.35% → 24.22% (S1) → 30.08% (S2v2)`（`p = 1.22×10⁻¹⁵`）、`REGENT` `3.71% → 15.62%`（`p = 1.64×10⁻¹⁰`）、`SILENT` `0.20% → 4.69%`（`p = 1.55×10⁻⁶`，进二幕 `9.6% → 92.8%`）。
+
+| 目的 | 命令 |
+|---|---|
+| 本机任意角色纯无教师多模式 PPO 训练（如 `DEFECT` / `NECROBINDER` / `FOOL`） | `& .\.venv\Scripts\python.exe -X utf8 -u scripts/train_char_teacher_free_ppo.py --character DEFECT --ascension 0 --shared-critic` |
+| 512 种子跨角色盲测配对复验 + 64 局反序确定性核对 | `& .\.venv\Scripts\python.exe -X utf8 -u scripts/eval_char_policy.py --character DEFECT --treatment <best.pt> --out <dir>` |
+| 远程 Linux 服务器任意角色 Stage 1 / Stage 2 后台运行与状态查询 | `./scripts/run_server_char_tf_ppo.sh start REGENT 16` / `stage2 SILENT 16` / `status REGENT` |
+
 ## 如何核对结果
 
 - 输出保存在 `data/runs/`。每轮报告末尾列出对应目录。先看 `manifest.json` 的权重、运行时、代码和种子清单，再看 `progress.json` 和 `summary.json`。有些实验按分区分别记录。
