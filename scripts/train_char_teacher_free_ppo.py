@@ -47,6 +47,7 @@ from sts2_rl.char_rl import (
 from sts2_rl.entity_student import EntityStudent
 from sts2_rl.local_core import (
     RUNS,
+    VOCAB_PATH,
     assert_disjoint_seeds,
     bind_manifest,
     file_sha256,
@@ -171,12 +172,22 @@ def parse_args():
     p.add_argument("--boss-fraction", type=float, default=0.25)
     p.add_argument("--boss-act-probs", default="0.35,0.55,0.10", help="Comma-separated Act 1,2,3 Boss sampling probs")
     p.add_argument("--real-boss-share", type=float, default=0.0, help="Share of Boss curriculum using real on-policy decks")
+    p.add_argument("--prefer-boss-chain", action="store_true", help="Chain A10 Act 3 Double-Boss fights via next_encounter")
+    p.add_argument("--second-boss-share", type=float, default=0.0, help="Share of Act 3 Boss practice starting at Boss 2")
     p.add_argument("--boss-pool-size", type=int, default=256)
     p.add_argument("--mix-fraction", type=float, default=0.25)
     p.add_argument("--mix-elite-share", type=float, default=0.30)
     p.add_argument("--shaping-scale-init", type=float, default=1.0)
     p.add_argument("--victory-reward", type=float, default=2.0)
+    p.add_argument("--act1-boss-reward", type=float, default=0.50)
+    p.add_argument("--act2-boss-reward", type=float, default=0.50)
+    p.add_argument("--act3-boss1-reward", type=float, default=0.0)
+    p.add_argument("--hp-potential-coef", type=float, default=0.30)
+    p.add_argument("--combat-dmg-coef", type=float, default=0.08)
+    p.add_argument("--relic-coef", type=float, default=0.04)
+    p.add_argument("--combat-chain-partial", type=float, default=0.0)
     p.add_argument("--shared-critic", action="store_true", help="Allow value heads to backprop into EntityStudent trunk after warmup")
+    p.add_argument("--anchor-kl-coef", type=float, default=0.0, help="Gentle reverse-KL anchor against frozen init policy")
     p.add_argument("--anneal-start", type=float, default=60.0)
     p.add_argument("--anneal-end", type=float, default=90.0)
     p.add_argument("--combat-decay-end", type=float, default=85.0)
@@ -251,7 +262,16 @@ def main() -> None:
         layers=cli.layers,
         seed=cli.seed,
     )
-    reward_cfg = RewardConfig(victory_reward=float(cli.victory_reward))
+    reward_cfg = RewardConfig(
+        victory_reward=float(cli.victory_reward),
+        act1_boss_reward=float(cli.act1_boss_reward),
+        act2_boss_reward=float(cli.act2_boss_reward),
+        act3_boss1_reward=float(cli.act3_boss1_reward),
+        hp_potential_coef=float(cli.hp_potential_coef),
+        combat_dmg_coef=float(cli.combat_dmg_coef),
+        relic_coef=float(cli.relic_coef),
+        combat_chain_partial_reward=float(cli.combat_chain_partial),
+    )
     arm_name = f"{character.title()}A{asc}_TF_PPO_{policy.width}x{policy.layers}"
 
     plan = dict(
@@ -281,12 +301,16 @@ def main() -> None:
             boss_fraction=cli.boss_fraction,
             boss_act_probs=list(boss_act_probs),
             real_boss_share=cli.real_boss_share,
+            prefer_boss_chain=bool(cli.prefer_boss_chain),
+            second_boss_share=cli.second_boss_share,
             boss_pool_size=cli.boss_pool_size,
             mix_fraction=cli.mix_fraction,
             mix_elite_share=cli.mix_elite_share,
             shaping_scale_init=cli.shaping_scale_init,
             victory_reward=cli.victory_reward,
+            act3_boss1_reward=cli.act3_boss1_reward,
             shared_critic=bool(cli.shared_critic),
+            anchor_kl_coef=cli.anchor_kl_coef,
             anneal_start=cli.anneal_start,
             anneal_end=cli.anneal_end,
             combat_decay_end=cli.combat_decay_end,
@@ -320,6 +344,11 @@ def main() -> None:
         bind_manifest(train_dir, plan)
 
         device = torch.device(cli.device)
+        ref_policy: EntityStudent | None = None
+        if cli.anchor_kl_coef > 0.0:
+            ref_policy = EntityStudent(policy.architecture, width=policy.width, layers=policy.layers)
+            ref_policy.load_state_dict({k: v.detach().clone() for k, v in policy.state_dict().items()}, strict=True)
+            ref_policy = ref_policy.to(device).eval().requires_grad_(False)
         ac = MultiModeActorCritic(policy).to(device)
         optimizer = torch.optim.AdamW(
             [
@@ -342,7 +371,12 @@ def main() -> None:
         total_run_games = 0
         total_combat_games = 0
         total_decisions_all = 0
-        boss_pool = BossSnapshotPool(max_per_act=cli.boss_pool_size) if cli.real_boss_share > 0 else None
+        vocab_lines = VOCAB_PATH.read_text(encoding="utf-8-sig").splitlines()
+        boss_pool = (
+            BossSnapshotPool(max_per_act=cli.boss_pool_size, vocab=vocab_lines)
+            if cli.real_boss_share > 0
+            else None
+        )
         real_boss_rng = np.random.default_rng(cli.seed + 9973)
         real_boss_counter = 0
 
@@ -359,10 +393,8 @@ def main() -> None:
             total_run_games = int(st.get("total_run_games", 0))
             total_combat_games = int(st.get("total_combat_games", 0))
             total_decisions_all = int(st.get("total_decisions_all", 0))
-            if boss_pool is not None and isinstance(st.get("boss_pool_by_act"), dict):
-                for act_k, snaps in st["boss_pool_by_act"].items():
-                    for sn in snaps:
-                        boss_pool.add(int(act_k), str(sn))
+            if boss_pool is not None:
+                boss_pool.load_state(st.get("boss_pool_state") or st.get("boss_pool_by_act"))
             print(
                 f"[RESUME] {character} A{asc} from upd={start_upd}/{cli.updates} "
                 f"(best_val={best_val_wr:.2f}% @ upd={best_upd}, c_prog={combat_progress:.2f})",
@@ -405,9 +437,7 @@ def main() -> None:
                     total_run_games=int(total_run_games),
                     total_combat_games=int(total_combat_games),
                     total_decisions_all=int(total_decisions_all),
-                    boss_pool_by_act=(
-                        {a: list(q) for a, q in boss_pool.by_act.items()} if boss_pool is not None else None
-                    ),
+                    boss_pool_state=boss_pool.export_state() if boss_pool is not None else None,
                     ac_state={k: v.detach().cpu() for k, v in ac.state_dict().items()},
                     optimizer_state=optimizer.state_dict(),
                 ),
@@ -499,7 +529,15 @@ def main() -> None:
                     ):
                         act_pick = int(real_boss_rng.choice(3, p=boss_act_probs))
                         real_boss_counter += 1
-                        cspec = boss_pool.sample_spec(act_pick, character, asc, real_boss_rng, real_boss_counter)
+                        cspec = boss_pool.sample_spec(
+                            act_pick,
+                            character,
+                            asc,
+                            real_boss_rng,
+                            real_boss_counter,
+                            prefer_chain=bool(cli.prefer_boss_chain),
+                            second_boss_share=float(cli.second_boss_share),
+                        )
                         if cspec is not None:
                             real_boss_used += 1
                     if cspec is None:
@@ -557,6 +595,8 @@ def main() -> None:
                     temperature=1.0,
                     warmup=is_warmup,
                     shared_critic=bool(cli.shared_critic),
+                    reference=ref_policy,
+                    anchor_kl_coef=float(cli.anchor_kl_coef),
                     rng_seed=cli.seed + upd * 7919,
                 )
                 upd_s = time.monotonic() - t_upd
@@ -605,7 +645,7 @@ def main() -> None:
                     f"flr={adv_stats['run_avg_floor']:4.1f} ret={adv_stats['run_avg_return']:+5.2f}) | "
                     f"cmb={adv_stats['combat_wins']:2d}/{adv_stats['combat_total']:2d} ({100*adv_stats['combat_win_rate']:4.1f}% p={combat_progress:.2f}{rb_str}) | "
                     f"vR={ppo_stats['value_loss_run']:.3f} vC={ppo_stats['value_loss_combat']:.3f} "
-                    f"kl={ppo_stats['approx_kl']:.4f} clip={ppo_stats['clip_fraction']:.3f} "
+                    f"kl={ppo_stats['approx_kl']:.4f} aKL={ppo_stats['anchor_kl']:.4f} clip={ppo_stats['clip_fraction']:.3f} "
                     f"entC={roll_meta['roll_ent_combat']:.3f} entM={roll_meta['roll_ent_macro']:.3f} "
                     f"sh={shaping_scale:.2f} t={roll_s:.1f}+{upd_s:.1f}s",
                     flush=True,

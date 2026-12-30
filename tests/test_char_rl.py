@@ -264,19 +264,53 @@ class TestCharRL(unittest.TestCase):
         self.assertAlmostEqual(p0 + p1 + p2, 1.0)
         self.assertAlmostEqual(p2, 0.65)
 
-        pool = BossSnapshotPool(max_per_act=2)
+        pool = BossSnapshotPool(
+            max_per_act=2,
+            vocab=["PAD", "UNK", "ENCOUNTER.BOSS_A", "ENCOUNTER.BOSS_B"],
+        )
         import numpy as np
         rng = np.random.default_rng(0)
         self.assertIsNone(pool.sample_spec(2, "DEFECT", 0, rng, 1))
-        pool.add(2, '{"hp":60}')
-        pool.add(2, '{"hp":70}')
-        pool.add(2, '{"hp":80}')
+        pool.add(2, '{"hp":60}', boss_ids=(2, 3))
+        pool.add(2, '{"hp":70}', boss_ids=(2, 3))
+        pool.add(2, '{"hp":80}', boss_ids=(2, 3))
         self.assertEqual(pool.sizes(), {0: 0, 1: 0, 2: 2})
         sp = pool.sample_spec(2, "DEFECT", 0, rng, 1)
         self.assertIsNotNone(sp)
         self.assertEqual(sp["act"], 2)
         self.assertEqual(sp["encounter"], "boss")
         self.assertIn(sp["player_snapshot"], ('{"hp":70}', '{"hp":80}'))
+        sp_chain = pool.sample_spec(2, "IRONCLAD", 10, rng, 2, prefer_chain=True)
+        self.assertEqual(sp_chain["encounter"], "BOSS_A")
+        self.assertEqual(sp_chain["next_encounter"], "BOSS_B")
+        self.assertEqual(sp_chain["slot"], "real_boss_chain")
+        pool.add(2, '{"hp":45}', boss_ids=(3, 2), is_second_boss=True)
+        sp_sec = pool.sample_spec(2, "IRONCLAD", 10, rng, 3, prefer_chain=True, second_boss_share=1.0)
+        self.assertEqual(sp_sec["encounter"], "BOSS_B")
+        self.assertEqual(sp_sec["prev_encounter"], "BOSS_A")
+        self.assertEqual(sp_sec["slot"], "real_boss_second")
+
+        # Verify A10 Act 3 Boss 1 milestone + chain partial reward.
+        cfg_a10 = RewardConfig(victory_reward=4.0, act3_boss1_reward=1.5, hp_potential_coef=0.0, combat_chain_partial_reward=0.5)
+        tr_a10 = RunRewardTracker(
+            FrameSnapshot(2, 49, 70, 80, True, True, 5, 2, bosses_won_in_act=0, bosses_left_in_act=2),
+            cfg_a10,
+        )
+        r_b1 = tr_a10.step(FrameSnapshot(2, 50, 50, 80, True, True, 5, 1, bosses_won_in_act=1, bosses_left_in_act=1))
+        self.assertGreaterEqual(r_b1, 1.5)
+        tr_cmb = CombatRewardTracker(
+            FrameSnapshot(2, 49, 70, 80, True, True, 5, 2, bosses_won_in_act=0, bosses_left_in_act=2),
+            cfg_a10,
+        )
+        r_partial = tr_cmb.terminal(
+            FrameSnapshot(2, 50, 0, 80, True, True, 5, 1, bosses_won_in_act=1, bosses_left_in_act=1),
+            "lost",
+        )
+        r_fail1 = tr_cmb.terminal(
+            FrameSnapshot(2, 49, 0, 80, True, True, 5, 1, bosses_won_in_act=0, bosses_left_in_act=2),
+            "lost",
+        )
+        self.assertGreater(r_partial, r_fail1 + 1.0)
 
         assert_disjoint_seeds(
             make_val_seeds("DEFECT", 0, 128),

@@ -50,8 +50,9 @@ ZONE_ALLY = 1
 class RewardConfig:
     """Strictly-NoSL public reward configuration for mixed whole-run + combat RL."""
 
-    # Whole-run rewards (victory_reward is NEVER annealed; shaping terms scale by shaping_scale).
+    # Whole-run rewards (victory_reward & act3_boss1_reward NEVER annealed; shaping terms scale by shaping_scale).
     victory_reward: float = 2.0
+    act3_boss1_reward: float = 0.0
     floor_reward: float = 0.02
     act1_boss_reward: float = 0.50
     act2_boss_reward: float = 0.50
@@ -63,6 +64,7 @@ class RewardConfig:
     # Combat-curriculum rewards.
     combat_win_reward: float = 1.0
     combat_lose_reward: float = -1.0
+    combat_chain_partial_reward: float = 0.0
     combat_hp_coef: float = 0.80
     combat_potion_coef: float = 0.05
 
@@ -97,9 +99,16 @@ class FrameSnapshot:
     is_boss: bool
     relics: int
     potions: int
+    bosses_won_in_act: int = 0
+    bosses_left_in_act: int = 0
+    boss_ids: tuple[int, int] = (0, 0)
 
     @classmethod
     def from_obs(cls, obs) -> "FrameSnapshot":
+        b0, b1 = obs.bosses if hasattr(obs, "bosses") else (0, 0)
+        hdr = obs.header
+        bw = int(hdr[24]) if len(hdr) > 24 else 0
+        bl = int(hdr[25]) if len(hdr) > 25 else 0
         return cls(
             act=int(obs.act),
             floor=int(obs.floor),
@@ -109,6 +118,9 @@ class FrameSnapshot:
             is_boss=bool(is_boss_combat(obs)),
             relics=count_ally_tokens(obs, TOKEN_RELIC),
             potions=count_ally_tokens(obs, TOKEN_POTION),
+            bosses_won_in_act=bw,
+            bosses_left_in_act=bl,
+            boss_ids=(int(b0), int(b1)),
         )
 
 
@@ -166,6 +178,16 @@ class RunRewardTracker:
             self.combat_start_max_hp = None
             self.combat_was_boss = False
 
+        # Act 3 Boss 1 milestone in A10 Double-Boss runs (never annealed).
+        if (
+            cfg.act3_boss1_reward != 0.0
+            and cur.act == 2
+            and prev.act == 2
+            and cur.bosses_won_in_act > prev.bosses_won_in_act
+            and terminal_outcome != "lost"
+        ):
+            r += cfg.act3_boss1_reward * float(cur.bosses_won_in_act - prev.bosses_won_in_act)
+
         # Dominant terminal victory reward (never annealed).
         if terminal_outcome == "won":
             r += cfg.victory_reward
@@ -183,6 +205,8 @@ class CombatRewardTracker:
         self.start_max_hp = max(1, int(first_frame.max_hp))
         self.start_potions = int(first_frame.potions)
         self.is_boss = bool(first_frame.is_boss)
+        self.start_bosses_won = int(first_frame.bosses_won_in_act)
+        self.is_chain = int(first_frame.bosses_left_in_act) >= 2
 
     def terminal(self, last_frame: FrameSnapshot, outcome: str) -> float:
         cfg = self.cfg
@@ -190,7 +214,12 @@ class CombatRewardTracker:
             base = cfg.combat_win_reward
             end_hp = max(0, int(last_frame.hp))
         else:
-            base = cfg.combat_lose_reward
+            # In A10 Act 3 Double-Boss chains, beating Boss 1 before losing Boss 2
+            # receives explicit partial credit rather than looking identical to Boss 1 death.
+            if self.is_chain and int(last_frame.bosses_won_in_act) > self.start_bosses_won:
+                base = cfg.combat_chain_partial_reward
+            else:
+                base = cfg.combat_lose_reward
             end_hp = 0
         hp_delta = float(end_hp - self.start_hp) / float(self.start_max_hp)
         pot_used = max(0, self.start_potions - int(last_frame.potions))
@@ -546,22 +575,49 @@ class BossSnapshotPool:
 
     Captures only public player state (deck, upgrades, relics, potions, HP) via
     read-only `{"op": "player"}` when a whole-run episode enters a Boss fight,
-    enabling on-policy real-deck Boss practice without `obs.extra` or privileged
-    RNG fields.
+    plus public Act 3 Double-Boss encounter names (from `obs.bosses`) when
+    available so A10 runs natively practice chained Act 3 Double-Boss fights
+    (`next_encounter`) and Act 3 Boss 2 fights (`prev_encounter`).
     """
 
-    def __init__(self, max_per_act: int = 256):
+    def __init__(self, max_per_act: int = 256, vocab: list[str] | None = None):
         self.max_per_act = max(1, int(max_per_act))
-        self.by_act: dict[int, deque[str]] = {
+        self.vocab = vocab or []
+        # Each entry is (player_snapshot_json, enc1_or_none, enc2_or_none).
+        self.by_act: dict[int, deque[tuple[str, str | None, str | None]]] = {
             0: deque(maxlen=self.max_per_act),
             1: deque(maxlen=self.max_per_act),
             2: deque(maxlen=self.max_per_act),
         }
+        # Separate pool for Act 3 Boss 2 snapshots (after clearing Boss 1 in A10):
+        # (player_snapshot_json, enc2_name, prev_enc1_name).
+        self.second_boss: deque[tuple[str, str, str | None]] = deque(maxlen=self.max_per_act)
         self.captured_total = 0
 
-    def add(self, act: int, player_snapshot: str) -> None:
-        if act in self.by_act and isinstance(player_snapshot, str) and player_snapshot:
-            self.by_act[act].append(player_snapshot)
+    def _enc_name(self, vid: int) -> str | None:
+        if 0 < int(vid) < len(self.vocab):
+            key = self.vocab[int(vid)]
+            if key.startswith("ENCOUNTER."):
+                return key.split(".", 1)[1]
+        return None
+
+    def add(
+        self,
+        act: int,
+        player_snapshot: str,
+        *,
+        boss_ids: tuple[int, int] = (0, 0),
+        is_second_boss: bool = False,
+    ) -> None:
+        if not (isinstance(player_snapshot, str) and player_snapshot):
+            return
+        enc1 = self._enc_name(boss_ids[0])
+        enc2 = self._enc_name(boss_ids[1])
+        if is_second_boss and act == 2 and enc1:
+            self.second_boss.append((player_snapshot, enc1, enc2))
+            self.captured_total += 1
+        elif act in self.by_act:
+            self.by_act[act].append((player_snapshot, enc1, enc2))
             self.captured_total += 1
 
     def sample_spec(
@@ -571,21 +627,77 @@ class BossSnapshotPool:
         ascension: int,
         rng: np.random.Generator,
         counter: int,
+        *,
+        prefer_chain: bool = False,
+        second_boss_share: float = 0.0,
     ) -> dict | None:
-        buf = self.by_act.get(int(act))
+        act = int(act)
+        if act == 2 and second_boss_share > 0.0 and self.second_boss and rng.random() < second_boss_share:
+            snap, enc2, prev_enc = self.second_boss[int(rng.integers(len(self.second_boss)))]
+            spec = {
+                "character": str(character),
+                "ascension": int(ascension),
+                "seed": f"RB2S_{int(counter)}_{int(rng.integers(1 << 30))}",
+                "act": 2,
+                "encounter": enc2,
+                "room": "Boss",
+                "player_snapshot": snap,
+                "slot": "real_boss_second",
+            }
+            if prev_enc:
+                spec["prev_encounter"] = prev_enc
+            return spec
+
+        buf = self.by_act.get(act)
         if not buf:
             return None
-        snap = buf[int(rng.integers(len(buf)))]
+        snap, enc1, enc2 = buf[int(rng.integers(len(buf)))]
+        if prefer_chain and act == 2 and enc1 and enc2:
+            return {
+                "character": str(character),
+                "ascension": int(ascension),
+                "seed": f"RBC2_{int(counter)}_{int(rng.integers(1 << 30))}",
+                "act": 2,
+                "encounter": enc1,
+                "next_encounter": enc2,
+                "room": "Boss",
+                "player_snapshot": snap,
+                "slot": "real_boss_chain",
+            }
         return {
             "character": str(character),
             "ascension": int(ascension),
-            "seed": f"RB{int(act)}_{int(counter)}_{int(rng.integers(1 << 30))}",
-            "act": int(act),
-            "encounter": "boss",
+            "seed": f"RB{act}_{int(counter)}_{int(rng.integers(1 << 30))}",
+            "act": act,
+            "encounter": enc1 if (prefer_chain and enc1) else "boss",
             "room": "Boss",
             "player_snapshot": snap,
-            "slot": f"real_boss_act{int(act) + 1}",
+            "slot": f"real_boss_act{act + 1}",
         }
+
+    def export_state(self) -> dict:
+        return dict(
+            by_act={a: [list(x) for x in q] for a, q in self.by_act.items()},
+            second_boss=[list(x) for x in self.second_boss],
+        )
+
+    def load_state(self, state: dict | None) -> None:
+        if not isinstance(state, dict):
+            return
+        raw_by = state.get("by_act", state)
+        if isinstance(raw_by, dict):
+            for act_k, items in raw_by.items():
+                if str(act_k) not in ("0", "1", "2"):
+                    continue
+                act_i = int(act_k)
+                for item in items:
+                    if isinstance(item, str):
+                        self.by_act[act_i].append((item, None, None))
+                    elif isinstance(item, (list, tuple)) and len(item) >= 3:
+                        self.by_act[act_i].append((str(item[0]), item[1], item[2]))
+        for item in state.get("second_boss", ()):
+            if isinstance(item, (list, tuple)) and len(item) >= 3:
+                self.second_boss.append((str(item[0]), str(item[1]), item[2]))
 
     def sizes(self) -> dict[int, int]:
         return {a: len(q) for a, q in self.by_act.items()}
@@ -704,13 +816,24 @@ def rollout_mixed_batch(
                 elif status is None and sp.mode == "run":
                     assert isinstance(tracker, RunRewardTracker)
                     entered_boss = (not tracker.prev.in_combat) and snap.in_combat and snap.is_boss
+                    entered_second_boss = (
+                        snap.act == 2
+                        and snap.in_combat
+                        and snap.is_boss
+                        and snap.bosses_won_in_act > tracker.prev.bosses_won_in_act
+                    )
                     dr = tracker.step(snap, terminal_outcome=None)
                     lane_pending_r[lane] = _credit_reward(lane_steps[lane], lane_pending_r[lane], dr)
                     lane_total_r[lane] += dr
-                    if entered_boss and boss_pool is not None and snap.act in (0, 1, 2):
+                    if (entered_boss or entered_second_boss) and boss_pool is not None and snap.act in (0, 1, 2):
                         try:
                             pl = engines.envs[lane].player()
-                            boss_pool.add(snap.act, pl.get("snapshot", ""))
+                            boss_pool.add(
+                                snap.act,
+                                pl.get("snapshot", ""),
+                                boss_ids=snap.boss_ids,
+                                is_second_boss=bool(entered_second_boss or snap.bosses_won_in_act >= 1),
+                            )
                         except Exception:
                             pass
 
@@ -820,6 +943,8 @@ def ppo_update_multimode(
     temperature: float = 1.0,
     warmup: bool = False,
     shared_critic: bool = False,
+    reference: EntityStudent | None = None,
+    anchor_kl_coef: float = 0.0,
     rng_seed: int = 0,
 ) -> dict:
     """Micro-batched clipped PPO with split macro/combat entropy & dual value heads."""
@@ -899,7 +1024,17 @@ def ppo_update_multimode(
                     )
                     ent_bonus = (ent_weights * ent_vec).mean()
                     entropy = ent_vec.mean()
-                    loss = actor_loss + value_loss_coef * critic_loss - ent_bonus
+                    anchor = torch.zeros((), device=device)
+                    if reference is not None and anchor_kl_coef > 0.0:
+                        legal = batch[-1]
+                        with torch.no_grad():
+                            ref_logits = reference(*batch)
+                        pol_logp = logits.masked_fill(~legal, -torch.inf).log_softmax(dim=-1)
+                        ref_logp = ref_logits.masked_fill(~legal, -torch.inf).log_softmax(dim=-1)
+                        pol_p = pol_logp.exp().masked_fill(~legal, 0.0)
+                        diff = (pol_logp - ref_logp).masked_fill(~legal, 0.0)
+                        anchor = (pol_p * diff).sum(dim=-1).clamp_min(0.0).mean()
+                    loss = actor_loss + value_loss_coef * critic_loss - ent_bonus + float(anchor_kl_coef) * anchor
                     with torch.no_grad():
                         approx_kl = (ratio - 1.0 - log_ratio).mean()
                         clipped = ((ratio - 1.0).abs() > clip).float().mean()
@@ -912,7 +1047,7 @@ def ppo_update_multimode(
                 with torch.no_grad():
                     w = float(len(grp))
                     totals += w * torch.stack(
-                        (actor_loss, critic_loss, entropy, approx_kl, clipped, loss, torch.zeros((), device=device))
+                        (actor_loss, critic_loss, entropy, approx_kl, clipped, loss, anchor if not warmup else torch.zeros((), device=device))
                     ).to(torch.float64)
                     if run_m.any():
                         vrun_sum += float(v_loss_vec[run_m].sum().item())
@@ -962,6 +1097,7 @@ def ppo_update_multimode(
         ent_macro=ent_m_sum / max(1, ent_m_n),
         approx_kl=avg[3],
         clip_fraction=avg[4],
+        anchor_kl=avg[6],
         mean_grad_norm=grad_norm_sum / max(1, opt_steps),
         optimizer_steps=opt_steps,
         epochs_run=epochs_run,
