@@ -67,9 +67,17 @@ run_all() {
         --out-root "$BASE_DIR" --prefix-a10 LZXE --prefix-a0 LZXC \
         --seeds 1024 --repeat 128 --envs "$envs" --allow-rebuilt-engine
 
+    local rl_init
+    rl_init="$("$PY" -c '
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+p = d["paired"]
+print(sys.argv[3] if p["net"] > 0 else sys.argv[2])
+' "$BASE_DIR/eval-a10-1024/summary.json" "$CKPT_R2" "$CKPT_256")"
+    echo "[Phase 2/3] Auto-selected Plan 2 base from Phase 1 A10 blind winner: $rl_init"
     echo "[Phase 2/3] Plan 2: Teacher-Free Ironclad A10 Shared-Critic + Act 3 Double-Boss Chain PPO ($RL_UPDATES updates)..."
     "$PY" -X utf8 -u scripts/train_char_teacher_free_ppo.py \
-        --character IRONCLAD --ascension 10 --init "$CKPT_256" \
+        --character IRONCLAD --ascension 10 --init "$rl_init" \
         --out "$RL_DIR" --envs "$envs" --updates "$RL_UPDATES" \
         --warmup-updates 3 --run-episodes 48 --combat-episodes 48 \
         --combat-fraction 0.30 --combat-progress 0.95 \
@@ -86,9 +94,9 @@ run_all() {
         --seed-offset 4000 --val-seeds 128 --val-every 10 --resume --allow-rebuilt-engine
 
     local rl_best="$RL_DIR/training/Ironclad-A10-TF-PPO-best.pt"
-    echo "[Phase 3/3] 1,024-seed blind paired eval: 256x6 base vs Plan 2 Double-Boss Chain PPO (A10 LZYE + A0 LZYC)..."
+    echo "[Phase 3/3] 1,024-seed blind paired eval: Plan 2 base vs Double-Boss Chain PPO (A10 LZYE + A0 LZYC)..."
     "$PY" -X utf8 -u scripts/eval_a10_unified_256x6.py \
-        --mode both --control "$CKPT_256" --treatment "$rl_best" \
+        --mode both --control "$rl_init" --treatment "$rl_best" \
         --out-root "$RL_DIR" --prefix-a10 LZYE --prefix-a0 LZYC \
         --seeds 1024 --repeat 128 --envs "$envs" --allow-rebuilt-engine
 
@@ -188,6 +196,23 @@ case "$CMD" in
             </dev/null >>"$LOG_FILE" 2>&1 &
         sleep 1
         echo "Started Ironclad A10 256x6 + Plan 2 overnight pipeline (log: $LOG_FILE)"
+        ;;
+    queue)
+        WAIT_PID="${2:-}"
+        Q_ENVS="${3:-16}"
+        if [[ -z "$WAIT_PID" ]]; then
+            echo "Usage: $0 queue <WAIT_PID> [ENVS]" >&2
+            exit 2
+        fi
+        nohup bash -c '
+            echo "[$(date "+%F %T")] Queued behind PID=$1; waiting for it to exit..." >> "$3"
+            while kill -0 "$1" 2>/dev/null; do sleep 20; done
+            echo "[$(date "+%F %T")] PID=$1 exited! Launching Ironclad A10 256x6 + Plan 2 pipeline..." >> "$3"
+            sleep 5
+            "$2" _bg "$4" >> "$3" 2>&1
+        ' _ "$WAIT_PID" "$REPO_ROOT/scripts/run_server_a10_256x6_chain.sh" "$LOG_FILE" "$Q_ENVS" </dev/null >/dev/null 2>&1 &
+        sleep 1
+        echo "Queued Ironclad A10 256x6 + Plan 2 behind PID=$WAIT_PID (log: $LOG_FILE)"
         ;;
     status)
         show_status
