@@ -145,7 +145,7 @@
 ## 12. 铁甲战士 A10 扩容对照（`256×6`）与 RQ2 多步 PIMC-PUCT 树搜索
 
 - **扩容与方案 2 对照（2026-12-31 远程 4060 Ti 盲测完成）**：在同一 178 万 R2 语料上将等参网络扩至 `Unified-A0A10-256x6`（6,580,737 参数，SHA-256 `8e589623...`），1,024 种子盲测与 `R2 (128×4)` 统计打平（A10 `LZXE`：`53.67% → 54.45%`, `net=+8, p=0.701`；A0 `LZXC`：`95.80% → 95.21%`, `net=-6, p=0.567`；另 1,024 种子 `LZYE` A10 达 `55.76%`）；`DEFECT` A0 Stage 3 与铁甲战士 A10 方案 2（Shared-Critic 双 Boss 连打 PPO）均证实成熟主干在 `Shared Critic` + 大步长 `aKL` 漂移下会冲垮前两幕（`DEFECT` 保持 `S2v2` `30.08%`，铁甲战士保持 `55.76%`）。
-- **RQ2 Stage 2：严格 NoSL 多步 PIMC-PUCT 战斗树搜索（[`sts2_rl/puct_search.py`](../sts2_rl/puct_search.py)）**：固定冻结 `Unified-A0A10-R2-128x4.pt` 策略先验与 100% 无教师公开价值网络 `PublicValue-128x4.pt` 叶估值，在多个独立 `reseed(keep_top=True, rewards=True)` 确定化世界内基于多槽位内存快照（`snapshot=slot`）展开多步多回合 PUCT 树（支持纯 AlphaZero 叶估值与精确敌方回合结算混合推演），并经 CRN 配对保守统计门控改判。
+- **RQ2 Stage 2：严格 NoSL 多步 PIMC-PUCT 战斗树搜索（[`sts2_rl/puct_search.py`](../sts2_rl/puct_search.py)）**：固定冻结 `Unified-A0A10-R2-128x4.pt` 策略先验与 100% 无教师公开价值网络 `PublicValue-128x4.pt` 叶估值，在多个独立 `reseed(keep_top=True, rewards=True)` 确定化世界内基于多槽位内存快照（`snapshot=slot`）展开多步多回合 PUCT 树，通过 Linux 端三项严格 NoSL 与反序确定性审计（`4/4`、`6/6`、`6/6`）。64 种子校准消融证实回合中途纯叶估值 `all_eb_pure` 为 `+0.00 pp`，改为敌方回合结算混合模式 `all_eb_turn` 跃升至 `67.19% (+7.81 pp)`；冻结后在全新 512 种子 A10 盲测（`LPPE`，零截断、`64/64` 反序一致）中取得 **`293/512 (57.23%) → 320/512 (62.50%)`**（**`+27`，`+5.27 pp`, 95% CI `[+1.26, +9.28]`, `p = 0.0132`**，三幕双 Boss 胜率 `67.98% → 72.73%`，三幕 Boss 死亡分别减少 `-5 / -6 / -18`，墙钟 `75.6×`）。对应 A0 512 种子盲测（`LPPC`）正在服务器运行中。
 
 | 目的 | 命令 |
 |---|---|
