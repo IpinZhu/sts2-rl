@@ -10,8 +10,9 @@
 [![Value Net](https://img.shields.io/badge/PublicValue-1.48M%20Teacher--Free-purple.svg)](sts2_rl/value_net.py)
 [![Unit Tests](https://img.shields.io/badge/Tests-310%20Passing-success.svg)](tests/)
 [![Steam Mod](https://img.shields.io/badge/Steam%20Live%20Mod-Sts2RlBridge-blueviolet.svg)](docs/live-mod.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[核心结果](#-核心实验结果) · [系统架构](#-系统设计与自举路线) · [快速上手](#-快速上手) · [Steam 实机 Mod](#-steam-实机连接-mod) · [项目结构](#-仓库结构) · [研究报告索引](#-研究文档与实验报告)
+[核心结果](#-核心实验结果) · [系统架构](#-系统设计与自举路线) · [预训练权重](#-预训练权重与使用指南releases) · [快速上手](#-快速上手) · [Steam 实机 Mod](#-steam-实机连接-mod) · [项目结构](#-仓库结构) · [研究报告索引](#-研究文档与实验报告)
 
 </div>
 
@@ -111,6 +112,75 @@ flowchart LR
 
 ---
 
+## 📦 预训练权重与使用指南（Releases）
+
+最新冻结权重与公开价值网络均发布在项目的 [**GitHub Releases**](https://github.com/IpinZhu/sts2-rl/releases)（单个文件仅 ~6 MB，附 `SHA256SUMS.txt` 校验清单）：
+
+| Release 文件名 | 角色 / 类型 | 参数量 | 独立盲测成绩（v0.115.0, Strict NoSL） | SHA-256（前 12 位） |
+|---|---|---:|---|---|
+| `Unified-A0A10-R2-128x4.pt` | 铁甲战士策略（A0/A10 推荐） | 1.53M | 纯前向 **A0 `95.83%`** / **A10 `56.22%`**；叠加 PIMC-PUCT **A10 `62.50%`** | `f171c944c842` |
+| `PublicValue-128x4.pt` | 铁甲战士公开价值网络（100% 无教师） | 1.48M | 三幕双 Boss **`AUROC=0.9012, ECE=1.27%`**（供 PIMC-PUCT / Value MPC 使用） | `bf36b1954c88` |
+| `Unified-128x4.pt` | 铁甲战士 A0 冻结基线 | 1.53M | 4,095 对复验 **A0 `89.55%`** | `8237a1649dbc` |
+| `Defect-A0-TF-PPO-S2v2.pt` | 故障机器人（100% 无教师） | 1.53M | 512 盲测 **A0 `30.08%`**（进三幕 `78.1%`） | `7c0bacf2c364` |
+| `Regent-A0-TF-PPO-S1.pt` | 储君（100% 无教师） | 1.53M | 512 盲测 **A0 `15.62%`**（进三幕 `60.5%`） | `747d087afbb5` |
+| `Silent-A0-TF-PPO-S1.pt` | 静默猎手（100% 无教师冷启动） | 1.53M | 512 盲测 **A0 `4.69%`**（进二幕 `92.8%`） | `b8c22b42d572` |
+
+### 下载与用法
+
+1. **下载权重并校验**（建议统一放入仓库内已被忽略的 `data/models/releases/` 目录）：
+
+```bash
+mkdir -p data/models/releases
+# 从 GitHub Releases 下载所需 .pt 文件及 SHA256SUMS.txt 放入 data/models/releases/
+cd data/models/releases && sha256sum -c SHA256SUMS.txt
+```
+
+2. **用法 A：接入 Steam 实机 Mod 实时建议 / 代打**（支持切换任意角色权重）：
+
+```powershell
+# 铁甲战士（推荐 R2，兼顾 A0/A10）
+& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.serve_live_mod `
+    --model data/models/releases/Unified-A0A10-R2-128x4.pt
+
+# 切换为纯无教师故障机器人 / 储君 / 静默猎手
+& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.serve_live_mod `
+    --model data/models/releases/Defect-A0-TF-PPO-S2v2.pt
+```
+
+3. **用法 B：在无头引擎上复现 RQ2 多步 PIMC-PUCT 搜索或跨角色盲测**：
+
+```bash
+# 多步 PIMC-PUCT 树搜索评测（支持 --policy / --value 指定任意路径）
+python -X utf8 -u scripts/eval_puct_search.py \
+    --mode a10 --preset all_eb_turn --envs 16 --allow-rebuilt-engine \
+    --policy data/models/releases/Unified-A0A10-R2-128x4.pt \
+    --value  data/models/releases/PublicValue-128x4.pt
+
+# 跨角色纯前向 512 种子盲测配对（如 DEFECT / REGENT / SILENT）
+python -X utf8 -u scripts/eval_char_policy.py \
+    --character DEFECT --ascension 0 --envs 16 --allow-rebuilt-engine \
+    --control   data/models/releases/Unified-A0A10-R2-128x4.pt \
+    --treatment data/models/releases/Defect-A0-TF-PPO-S2v2.pt \
+    --out data/runs/eval-defect-release
+```
+
+4. **用法 C：在自定义 Python 代码中直接加载推理**：
+
+```python
+from pathlib import Path
+from sts2_rl.local_core import V115_VOCAB_SHA, load_entity_checkpoint
+from sts2_rl.value_net import load_value_checkpoint
+
+policy, pol_meta = load_entity_checkpoint(
+    Path("data/models/releases/Unified-A0A10-R2-128x4.pt"), vocab_sha=V115_VOCAB_SHA
+)
+value_net, val_meta = load_value_checkpoint(
+    Path("data/models/releases/PublicValue-128x4.pt"), vocab_sha=V115_VOCAB_SHA
+)
+```
+
+---
+
 ## 🚀 快速上手
 
 > 本仓库提供完整源码、测试、运行时补丁与实验文档；*Slay the Spire 2* 游戏本体、无头运行库与训练权重需按 [本机环境指南](docs/local-a3-v115.md) 与 [权重清单](docs/entity-weights.md) 自行准备。
@@ -146,16 +216,8 @@ python -X utf8 -u scripts/audit_puct_search_nosl.py --device cuda --envs 4 --all
 # 512 种子独立盲测配对 + 64 局反序确定性复核
 python -X utf8 -u scripts/eval_char_policy.py \
     --character DEFECT --ascension 0 \
-    --treatment data/runs/local-defect-a0-tf-ppo-s2v2/training/Defect-A0-TF-PPO-best.pt \
+    --treatment data/models/releases/Defect-A0-TF-PPO-S2v2.pt \
     --out data/runs/eval-defect-check --envs 16 --allow-rebuilt-engine
-```
-
-### 4. 配置远程服务器同步（本地敏感配置隔离）
-
-将你的 SSH 主机信息写入已被 `.gitignore` 忽略的本地文件 `data/runs/entity-ssh.json`（永不入库）：
-
-```json
-{"Server": "your-server.example", "RemoteUser": "your-user", "Port": 22, "IdentityFile": "~/.ssh/id_ed25519"}
 ```
 
 ---
@@ -172,8 +234,9 @@ python -X utf8 -u scripts/eval_char_policy.py \
 # 1. 编译并安装 Mod 到本地 Steam 游戏目录
 powershell -ExecutionPolicy Bypass -File .\scripts\install_live_mod.ps1
 
-# 2. 启动本地低延迟推理服务（默认加载冻结权重，可通过 --checkpoint 切换任意角色权重）
-& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.serve_live_mod
+# 2. 启动本地低延迟推理服务（可用 --model 加载 Releases 中的任意角色权重）
+& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.serve_live_mod `
+    --model data/models/releases/Unified-A0A10-R2-128x4.pt
 ```
 
 ---
@@ -229,3 +292,9 @@ sts2-rl/
 - 感谢 [AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public) 开源了高质量的《杀戮尖塔 2》无头仿真环境 `Sts2Headless`、Format-28 观测协议、原地内存快照原语以及铁甲战士初期蒸馏参考教师；
 - 感谢 [Spire Zero](https://github.com/shinnku-nikaidou/spire-zero) 为早期 v0.114.0 旁路查询与协议核对提供参考；
 - 本项目的轻量等参实体策略网络、100% 无教师零特权公开价值网络、回合边界结算多步 PIMC-PUCT 树搜索、全角色无教师多模式 PPO 管线、Steam 实机 Mod 及全套严格 NoSL 实证审计体系均为独立设计与实现。
+
+---
+
+## 📄 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。仅包含算法代码、训练/评测脚本、实机 Mod 源码与研究文档，不包含任何《杀戮尖塔 2》游戏受版权保护的资产或程序集。
