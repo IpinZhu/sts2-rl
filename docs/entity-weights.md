@@ -38,7 +38,7 @@
 权重下载和 AR16、AR20–22 启动脚本接受 `-Server` 和 `-RemoteUser`。也可以把主机名和用户名保存在本机的 `data/runs/entity-ssh.json`。命令行参数优先，离线预览和离线打包无需连接信息。示例中的域名和账号请换成自己的配置。
 
 ~~~json
-{"Server":"server.example","RemoteUser":"user"}
+{"Server":"server.example","RemoteUser":"user","Port":22,"IdentityFile":"~/.ssh/id_ed25519"}
 ~~~
 
 ```powershell
@@ -50,12 +50,12 @@
 & .\scripts\pull-entity-weights.ps1 -Password -IncludeControls
 ```
 
-默认端口为 `22`。每个缺失文件单独调用一次 `scp.exe`，密码模式下可能需要多次输入密码。配置文件只存主机名和用户名，密码由 SSH 交互读取。其他历史启动器可能仍使用原有服务器配置，运行前检查目标。
+默认端口为 `22`（可在 `-Port` 或 `data/runs/entity-ssh.json` 中覆盖）。每个缺失文件单独调用一次 `scp.exe`，密码模式下可能需要多次输入密码。配置文件只存主机名、用户名、端口与私钥路径，密码由 SSH 交互读取。
 
 | 参数 | 行为 |
 |---|---|
 | `-Password` | 交互式认证。省略时使用密钥和批处理模式。 |
-| `-IdentityFile` | 指定私钥文件，默认 `$HOME\.ssh\id_ed25519`。仅在密钥模式下生效。 |
+| `-IdentityFile` | 指定私钥文件，默认读取 `entity-ssh.json` 或 `$HOME\.ssh\id_ed25519`。仅在密钥模式下生效。 |
 | `-Server`、`-RemoteUser`、`-Port` | 指定主机、用户名和下载端口。[下载脚本](../scripts/pull-entity-weights.ps1)按 `/home/<用户>/Desktop/sts2-rl/` 查找项目。 |
 | `-IncludeControls` | 在 G2 之外增加其余四份权重。省略时只处理 G2。 |
 | `-WhatIf` | 对已有文件执行哈希检查，列出拟下载的缺失项。预览完成不代表所有文件都在本机。 |

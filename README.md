@@ -1,49 +1,231 @@
-# Slay the Spire 2 强化学习研究
+<div align="center">
 
-研究一套能从开局独立打到终局的策略。网络读取玩家可见的局面和当前合法动作，给候选动作打分。主指标是铁甲战士 A0 的整局通关率，采用 NoSL 信息条件。种子仅用于重置环境和配对评测。
+# STS2-RL · Strictly-NoSL Policy, Value & Multi-Step PIMC-PUCT for *Slay the Spire 2*
 
-## 当前结果 · 2026-12-29
+**面向《杀戮尖塔 2》的严格 NoSL 实体注意力策略、零特权公开价值网络与多步树搜索研究**
 
-本机 v0.115.0 的冻结基线为**单一等参实体注意力网络 `Unified-128x4`**（`width=128, layers=4`，1,526,657 参数，与此前四权重三幕 Boss 组合 1,550,084 总参几乎等参）。单份权重处理整局全部战斗与非战斗决策，无场景路由，独立评测不调用教师、在线搜索或防循环护栏。
+[![Game Version](https://img.shields.io/badge/STS2-v0.115.0-blue.svg)](#)
+[![Information Boundary](https://img.shields.io/badge/Setting-Strict%20NoSL%20(Format--28)-brightgreen.svg)](docs/research-outline.md)
+[![Policy Params](https://img.shields.io/badge/EntityStudent-1.53M%20Params-orange.svg)](sts2_rl/entity_student.py)
+[![Value Net](https://img.shields.io/badge/PublicValue-1.48M%20Teacher--Free-purple.svg)](sts2_rl/value_net.py)
+[![Unit Tests](https://img.shields.io/badge/Tests-310%20Passing-success.svg)](tests/)
+[![Steam Mod](https://img.shields.io/badge/Steam%20Live%20Mod-Sts2RlBridge-blueviolet.svg)](docs/live-mod.md)
 
-| 待验证的改动 | 有效配对 | 同批对照 → 加入候选 | 通关率差 | 结论 |
-|---|---:|---:|---:|---|
-| [第三幕 Boss](docs/local-boss-distill-confirm.md) | 4,095 | 56.02% → 61.05% | +5.03 个百分点 | 保留（前序） |
-| [第二幕 Boss](docs/local-act2-boss-confirm.md) | 4,096 | 60.06% → 63.79% | +3.74 个百分点 | 保留（前序） |
-| [第一幕 Boss](docs/local-act1-boss-confirm.md) | 4,096 | 63.55% → 65.01% | +1.46 个百分点 | 保留（前序四权重基线） |
-| [前两幕精英战](docs/local-elite-distill.md) | 4,094 | 63.56% → 65.12% | +1.56 个百分点 | 候选，复验 p = 0.0525 |
-| [等参统一单模型 `Unified-128x4`](docs/local-unified-128x4.md) | 4,095 | 64.22% → **89.55%** | **+25.32 个百分点** | **冻结为 A0 基线** |
-| [跨进阶 R1 `Unified-A0A10-128x4`](docs/local-a10-unified.md) | 1,023 (A0/A10) | A0 90.22% → **93.84%**<br>A10 24.24% → **50.93%** | A0 **+3.62 pp**<br>A10 **+26.69 pp** | 显著正迁移（`p=0.00215` / `2.61e-44`） |
-| [跨进阶 R2 `Unified-A0A10-R2-128x4`](docs/local-a10-unified.md) | 1,024 (A0/A10) | A0 94.92% → **95.80%**<br>A10 53.03% → **56.25%** | A0 **+0.88 pp**<br>A10 **+3.22 pp** | **最新跨进阶候选**（零截断，128/128 一致） |
+[核心结果](#-核心实验结果) · [系统架构](#-系统设计与自举路线) · [快速上手](#-快速上手) · [Steam 实机 Mod](#-steam-实机连接-mod) · [项目结构](#-仓库结构) · [研究报告索引](#-研究文档与实验报告)
 
-每行使用一批独立新种子，前一行保留的策略进入下一行对照。应在同一行比较，增幅不能直接相加。[教师接管精英战的 70.25%](docs/local-elite-cards.md)用于诊断。同轮验证的[公开历史防循环护栏](docs/local-unified-128x4.md)已解决 `LZJC0007A9` 和 `LZJC000871` 截断，且在 256 个独立种子上零漂移、0 增 0 减。后续[同语料容量消融与 A10 摸底](docs/local-ablation-and-a10-probe.md)确认扩容独立贡献 `+7.53 pp`；[RQ2 严格 NoSL 有限在线战斗搜索](docs/local-rq2-search.md)在冻结 `Unified-128x4` 同权重下取得 511 对 A10 `27.40% → 34.64%`（`+7.24 pp, p=2.19e-4`）与 A0 `90.41% → 93.15%`（`+2.74 pp, p=0.0201`），而在最新强候选 [`Unified-A0A10-R2-128x4`](docs/local-a10-unified.md)（四批独立盲测累计纯前向 **A10 `56.22%` / A0 `95.83%`**）同权重下将 510 对 **A0 推升至 `97.06%`**（`+1.96 pp, p=0.0414`）；配套完成的[无教师公开价值网络 `PublicValue-128x4` 与价值引导随机 MPC](docs/local-value-mpc.md)（三幕双 Boss `AUROC=0.9012, ECE=1.27%`）以仅 `1.5×` 墙钟开销在 512 对 A0 盲测取得 `95.70% → 96.48%`（`+4/-0` 零回退），并在 A10 上定位出单步价值前瞻的火堆短视回血边界。
+</div>
 
-## 从哪里开始
+---
 
-- **看实验结论**　[阶段总结与技术路线](docs/experiment-roadmap.md)串联服务器训练、本机迁移、专项蒸馏和待验证问题。[研究纲要](docs/research-outline.md)保留问题定义、信息边界与原始验收记录。
-- **运行本机实验**　先读 [Windows 与 ROCm 环境](docs/local-a3-v115.md)和[权重清单](docs/entity-weights.md)，再按[本机实验索引](docs/local-experiments.md)选择对应阶段。Git 仓库提供代码、补丁和报告。游戏文件、模型、数据集和运行档案需另备。
-- **看服务器实验**　v0.114.0 的 G2 在 AR18 通关 1,137/2,048（55.52%）。[AR19](docs/ar19-paired.md) 至 [AR22](docs/ar22-act2-action-replay.md)研究第二幕接管、蒸馏和单步替换。两个游戏版本的成绩分开报告。
+## 🎯 项目简介
 
-已有本机环境时，在仓库根目录用 PowerShell 查看最新结果和运行测试。
+**STS2-RL** 是一个以**控制工程与可复现归因**为核心原则的《杀戮尖塔 2》（*Slay the Spire 2*, `v0.115.0`）整局强化学习与规划研究项目。我们的目标是构建一条**完全独立处理整局战斗与局外决策**的轻量策略与搜索体系，并严格遵守三条红线：
 
-~~~powershell
-& .\scripts\start-entity-local.ps1 -Mode Act1BossConfirmStatus
-& .\scripts\start-entity-local.ps1 -Mode EliteStatus
+1. **Strict NoSL（严格部分可观测信息边界）**：策略、价值网络与在线搜索**全程仅读取 Format-28 公开观测**，绝不使用真实随机种子、隐藏抽牌顺序、未来遭遇、商店预知或任何特权特征（`privileged=False`、`oracle=False`、`future_content=False`）。
+2. **策略与搜索严格解耦（RQ1 vs RQ2）**：纯前向策略（`1×` 延迟，单次前向推理）与「同权重 + 有限预算在线搜索」分开记账；所有增益须在**严格互斥未见种子**上以**同开局配对 McNemar 检验**与**正反序逐字节复现审计**确认。
+3. **100% 透明记账**：游戏异常、卡死、超时与步数截断绝不混同为正常死亡；所有核心实验均记录完整 SHA-256 清单、排除局明细与敏感性边界。
+
+### 核心亮点
+
+- **1.53M 轻量统一单模型（无场景路由）**：单份等参实体注意力网络 [`EntityStudent`](sts2_rl/entity_student.py)（`d=128, L=4`，仅公开教师参数量的 **1/13**）独立完成整局全部战斗与局外决策，铁甲战士纯前向达 **A0 `95.83%`** / **A10 `56.22%`**。
+- **100% 无教师、零特权公开价值网络**：[`PublicValue-128x4`](sts2_rl/value_net.py)（1.48M）仅凭 11,520 局纯公开自博弈胜负与两阶段防过拟合微调训练，第三幕双 Boss 预测校准达 **`AUROC = 0.9012, ECE = 1.27%`**，本战胜负 **`AUROC = 0.91–0.94`**。
+- **自研回合边界结算多步 PIMC-PUCT 树搜索**：[`sts2_rl/puct_search.py`](sts2_rl/puct_search.py) 在独立 `reseed(keep_top=True, rewards=True)` 世界内基于多槽位内存快照展开多步 PUCT 树，新叶节点经**敌方回合意图精确结算**与**无断崖连续叶值公式** `p_run · ((1-b) + b·p_cmb)` 估值，并经跨世界 CRN 保守统计门控改判——在冻结 `R2 (1.53M)` 同权重下将 512 种子 A10 盲测由 **`57.23%` 显著推升至 `62.50%`（`+5.27 pp, p = 0.0132, 64/64` 反序一致）**。
+- **跨角色 100% 无教师多模式 PPO**：[`sts2_rl/char_rl.py`](sts2_rl/char_rl.py) 不改一行网络结构、零外部教师启动，结合「战斗课程 + 公开塑形 + 真实牌组 Boss 快照池 + Shared Actor-Critic」，在 512 独立盲测种子上将 **故障机器人（`10.4% → 30.1%`）**、**储君（`3.7% → 15.6%`）** 与 **静默猎手（`0.2% → 4.7%`）** 全部实现高度显著冷启动突破。
+- **Steam 正式版实机桥接 Mod**：[`Sts2RlBridge`](mod/Sts2RlBridge/ModEntry.cs) 直接接入 Steam `v0.115.0` 客户端，提供右上角中文 Top-3 实时胜率建议与快捷键单步/自动代打（单步推理 ~5–15 ms）。
+
+---
+
+## 📊 核心实验结果
+
+> 所有正式结果均在 **STS2 `v0.115.0`、Format-28 严格 NoSL、未见过的独立互斥种子** 上测得，默认关闭整局防循环护栏。纯策略（RQ1）与叠加搜索（RQ2）严格分表汇报。
+
+### 1. RQ1 · 铁甲战士纯前向策略演进（`1×` 延迟，无搜索）
+
+| 阶段 / 模型 | 参数量 | 评测队列（有效对） | A0 纯前向通关率 | A10 纯前向通关率 | 关键结论 |
+|---|---:|---:|---:|---:|---|
+| 四权重三幕 Boss 组合（前序基线） | 1.55M | 4,096 | `65.01%` | `4.88%` *(512 探针)* | [三幕复验](docs/local-act1-boss-confirm.md) |
+| **`Unified-128x4`（冻结 A0 基线）** | **1.53M** | **4,095** | **`89.55%`** (`+25.32 pp`) | `21.68%` *(零样本)* | 零场景路由单模型，`p = 1.31e-178` · [报告](docs/local-unified-128x4.md) |
+| 同语料 `64×2` 容量消融 | 0.39M | 1,024 | `81.54%` | `12.50%` | 拆分语料贡献 `+18.2 pp` / 容量 `+7.5 pp` · [报告](docs/local-ablation-and-a10-probe.md) |
+| `Unified-A0A10-128x4`（跨进阶 R1） | 1.53M | 1,023 | `93.84%` (`+3.62 pp`) | `50.93%` (`+26.69 pp`) | A10/A0 双向正迁移，`p = 2.61e-44` · [报告](docs/local-a10-unified.md) |
+| **`Unified-A0A10-R2-128x4`（最新强候选）** | **1.53M** | **3,072 累计** | **`95.83%`** *(2,942/3,070)* | **`56.22%`** *(1,727/3,072)* | 0 截断、128/128 反序一致，`LZNC` 普通战 0 死 · [报告](docs/local-a10-unified.md) |
+| `Unified-A0A10-256x6`（同语料扩容对照） | 6.58M | 1,023 (`LZXE`) | `95.21%` *(vs 95.80%)* | `54.45%` *(vs 53.67%)* | 同语料 `4.3×` 扩容统计打平（`p = 0.701`）；`LZYE` 1,024 为 `55.76%` |
+
+### 2. RQ2 · 固定同权重 + 严格 NoSL 在线搜索（零教师、零特权）
+
+| 搜索方法 | 冻结策略底座 | 评测集（有效对） | 纯策略 → 加搜索 | 配对净增（`+/-`） | 精确 `p` | 墙钟倍率 | 反序复验 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **多步回合结算 PIMC-PUCT (`all_eb_turn`)** | **`R2 (1.53M)`** | **A10 `LPPE` (512)** | **`57.23% → 62.50%`** *(Boss3 `67.98% → 72.73%`)* | **`+27` (`+69/-42`, `+5.27 pp`)** | **`0.0132`** | `75.6×` | **`64/64`** |
+| 1-ply 风险门控推演 (`scout_fast`) | `R2 (1.53M)` | A0 `LZS0` (510) | `95.10% → 97.06%` | **`+10` (`+15/-5`, `+1.96 pp`)** | **`0.0414`** | `25.8×` | `64/64` |
+| 1-ply 风险门控推演 (`scout_fast`) | `R2 (1.53M)` | A10 `LZS1` (510) | `57.45% → 58.24%` | `+4` (`+28/-24`, `+0.78 pp`) | `0.678` | `18.6×` | `64/64` |
+| 1-ply 局外价值前瞻 (`ooc_noshop`) | `R2 (1.53M)` | A0 `VMPC` (512) | `95.70% → 96.48%` | **`+4` (`+4/-0`, `+0.78 pp`)** | `0.125` | **`1.5×`** | `6/6` 审计 |
+| 1-ply 风险门控推演 (`scout_fast`) | `Unified-128x4` | A10 `LZR1` (511) | `27.40% → 34.64%` | **`+37` (`+67/-30`, `+7.24 pp`)** | **`2.19e-4`** | `29.5×` | `6/6` 审计 |
+
+> **关键机制消融（`LPPK` 64 种子校准，基线 `R2 = 59.38%`）**：回合中途纯叶估值 `all_eb_pure` 为 **`+0.00 pp`**（`38/64`）；改为新叶节点先结算敌方回合意图再估值后，`all_eb_turn` 跃升至 **`67.19%`（`+7.81 pp`）**，`boss3_deep` 达 `64.06%`（`+3/-0` 零回退）。在 512 种子 A10 盲测中，全部 `+27` 净胜精准来自三幕 Boss 死亡骤降（一幕 Boss `23→18`、二幕 Boss `20→14`、三幕双 Boss `138→120`）。
+
+### 3. 全角色 100% 无教师多模式 PPO（A0，512 独立盲测种子，零外部教师）
+
+| 角色 | 零样本起点 (`R2`) | 纯无教师训练后 | 净增（`+/-`） | 精确 `p` | 进二幕 / 进三幕 / 均层 | 反序复验 |
+|---|---:|---:|---:|---:|---|---:|
+| **`DEFECT`（故障机器人）** | `10.35%` *(53/512)* | **`30.08%`** *(154/512, S2v2)* | **`+101` (`+19.73 pp`)** | **`1.22e-15`** | `97.3%` / `78.1%` / `43.6` | `64/64` |
+| **`REGENT`（储君）** | `3.71%` *(19/512)* | **`15.62%`** *(80/512, S1)* | **`+61` (`+11.91 pp`)** | **`1.64e-10`** | `93.4%` / `60.5%` / `40.3` | `64/64` |
+| **`SILENT`（静默猎手，0% 冷启动）** | `0.20%` *(1/512)* | **`4.69%`** *(24/512, S1)* | **`+23` (`24×`)** | **`1.55e-6`** | `92.8%` / `46.1%` / `37.2` | `64/64` |
+
+详见 [全角色纯无教师 RL 报告](docs/local-multichar-teacher-free.md)。
+
+---
+
+## 🧠 系统设计与自举路线
+
+```mermaid
+flowchart LR
+    OBS["Format-28 Public Obs<br/>(Strict NoSL, Zero Privileged)"] --> POL["EntityStudent 1.53M<br/>Policy Prior P(a|o)"]
+    OBS --> VAL["PublicValue-128x4 1.48M<br/>Teacher-Free V(o) = (p_run, p_cmb)"]
+
+    subgraph STAGEA ["Stage A · Cold Start (0% -> 30%)"]
+        PPO["Teacher-Free Multi-Mode PPO<br/>(Combat Curriculum + Real Boss Pool)"]
+    end
+
+    subgraph STAGEB ["Stage B · Combat AlphaZero Flywheel (30% -> 70%+)"]
+        PUCT["Multi-Step Turn-Resolution<br/>PIMC-PUCT (W reseeded worlds)"]
+        DISTILL["Counterfactual Reverse<br/>Self-Distillation + KL Anchor"]
+        REVAL["Refit PublicValue<br/>on New Self-Play"]
+        POL --> PUCT
+        VAL --> PUCT
+        PUCT -->|"62.5% Search Policy"| DISTILL
+        DISTILL -->|"Upgrade 1x Policy"| POL
+        PUCT --> REVAL
+        REVAL -->|"Sharper V(o)"| VAL
+    end
+
+    subgraph STAGEC ["Stage C · Macro Build + Scale (70% -> 85%+)"]
+        MACRO["Out-of-Combat Branch<br/>Counterfactual Build Eval<br/>(Cards / Shop / Rest / Map)"]
+        SCALE["100k-Run Corpus + Larger Nets<br/>+ Format-29 / Memory"]
+        MACRO --> SCALE
+    end
+
+    PPO --> POL
+    STAGEB --> STAGEC
+```
+
+详细的分阶目标、验收口径与风险拆解见 [阶段总结与实验路线](docs/experiment-roadmap.md)。
+
+---
+
+## 🚀 快速上手
+
+> 本仓库提供完整源码、测试、运行时补丁与实验文档；*Slay the Spire 2* 游戏本体、无头运行库与训练权重需按 [本机环境指南](docs/local-a3-v115.md) 与 [权重清单](docs/entity-weights.md) 自行准备。
+
+### 1. 运行全套单元测试（310 项，无需游戏本体）
+
+```bash
+# Linux / macOS
+python -X utf8 -m unittest discover -s tests
+
+# Windows PowerShell
 & .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
-~~~
+```
 
-## 代码导航
+### 2. 运行 RQ2 多步 PIMC-PUCT 严格 NoSL 审计与评测
 
-| 任务 | 入口 |
+```bash
+# 3 项真引擎严格 NoSL 审计（零根污染 + 纯/混合 PUCT 动态池正反序确定性）
+python -X utf8 -u scripts/audit_puct_search_nosl.py --device cuda --envs 4 --allow-rebuilt-engine
+
+# 远程 Linux 服务器一键启动：审计 -> 5 组 64 种子校准 -> 冻结最佳预设跑 512 A10 + 512 A0 盲测
+./scripts/run_server_puct_rq2.sh start 16
+./scripts/run_server_puct_rq2.sh status
+```
+
+### 3. 运行任意角色 100% 无教师多模式 PPO
+
+```bash
+# 支持 DEFECT / SILENT / REGENT / NECROBINDER / FOOL / IRONCLAD
+./scripts/run_server_char_tf_ppo.sh start DEFECT 16
+./scripts/run_server_char_tf_ppo.sh status DEFECT
+
+# 512 种子独立盲测配对 + 64 局反序确定性复核
+python -X utf8 -u scripts/eval_char_policy.py \
+    --character DEFECT --ascension 0 \
+    --treatment data/runs/local-defect-a0-tf-ppo-s2v2/training/Defect-A0-TF-PPO-best.pt \
+    --out data/runs/eval-defect-check --envs 16 --allow-rebuilt-engine
+```
+
+### 4. 配置远程服务器同步（本地敏感配置隔离）
+
+将你的 SSH 主机信息写入已被 `.gitignore` 忽略的本地文件 `data/runs/entity-ssh.json`（永不入库）：
+
+```json
+{"Server": "your-server.example", "RemoteUser": "your-user", "Port": 22, "IdentityFile": "~/.ssh/id_ed25519"}
+```
+
+---
+
+## 🎮 Steam 实机连接 Mod
+
+本项目包含面向 Steam 正式版 `v0.115.0` 的轻量实机桥接模组 [`Sts2RlBridge`](mod/Sts2RlBridge/ModEntry.cs)，可将任意训练好的 `EntityStudent` 权重（铁甲战士、故障机器人、储君、静默猎手等）直接接入真实游戏：
+
+- **右上角实时叠加面板**：展示当前场面 Top-3 合法动作与中文概率条；
+- **快捷键控制**：`F8` 开关自动代打、`F9` 执行单步最优动作、`F6` 调节自动间隔、`F7` 显隐面板；
+- **一键部署与启动**（详见 [Steam 实机 Mod 指南](docs/live-mod.md)）：
+
+```powershell
+# 1. 编译并安装 Mod 到本地 Steam 游戏目录
+powershell -ExecutionPolicy Bypass -File .\scripts\install_live_mod.ps1
+
+# 2. 启动本地低延迟推理服务（默认加载冻结权重，可通过 --checkpoint 切换任意角色权重）
+& .\.venv\Scripts\python.exe -X utf8 -u -m scripts.serve_live_mod
+```
+
+---
+
+## 📂 仓库结构
+
+```text
+sts2-rl/
+├── sts2_rl/                         # 核心算法库（全部严格 NoSL / Format-28）
+│   ├── entity_student.py            #   等参实体注意力策略网络 EntityStudent (1.53M / 6.58M)
+│   ├── value_net.py                 #   100% 无教师多任务公开价值网络 EntityValueNet (1.48M)
+│   ├── puct_search.py               #   多步回合结算 PIMC-PUCT 战斗树搜索（RQ2 Stage 2）
+│   ├── value_mpc.py                 #   局外 branch 前瞻与价值引导 1-ply 随机 MPC
+│   ├── combat_search.py             #   两阶段风险门控 1-ply CRN 战斗搜索（scout_fast）
+│   ├── char_rl.py                   #   全角色无教师多模式 PPO（课程 + 真实 Boss 快照池）
+│   ├── stall_guard.py               #   公开历史防循环护栏（实机/诊断可选，评测默认关闭）
+│   ├── local_core.py                #   统一推理、配对统计检验、原子落盘与哈希校验底座
+│   └── corpus.py                    #   紧凑分片语料读写与校验
+├── scripts/                         # 采集、训练、NoSL 审计、盲测与服务器自动化流水线
+│   ├── run_server_puct_rq2.sh       #   RQ2 多步 PIMC-PUCT 全自动审计/校准/双盲测流水线
+│   ├── run_server_char_tf_ppo.sh    #   跨角色无教师 PPO 训练与 512 种子盲测流水线
+│   ├── audit_puct_search_nosl.py    #   多步 PUCT 零根污染与正反序确定性真引擎审计
+│   ├── eval_puct_search.py          #   多步 PUCT 校准与盲测配对评测入口
+│   ├── train_public_value_net.py    #   两阶段防过拟合公开价值网络训练
+│   ├── train_char_teacher_free_ppo.py # 跨角色无教师 PPO 训练器
+│   └── serve_live_mod.py            #   Steam 实机 Mod 本地推理服务端
+├── mod/Sts2RlBridge/                # Steam v0.115.0 C# 实机桥接与叠加层 Mod
+├── tests/                           # 310 项单元测试（模型、NoSL 边界、搜索树、PPO、护栏）
+├── patches/                         # 无头运行时兼容补丁
+└── docs/                            # 完整研究纲要、阶段路线与每轮盲测报告
+```
+
+---
+
+## 📚 研究文档与实验报告
+
+| 主题 | 文档入口 |
 |---|---|
-| 公开观测、候选打分和核心模块 | [实体网络](sts2_rl/entity_student.py)、[防循环护栏](sts2_rl/stall_guard.py)、[战斗搜索](sts2_rl/combat_search.py)、[本机核心](sts2_rl/local_core.py)、[紧凑语料](sts2_rl/corpus.py)、[早期学生](sts2_rl/student.py)、[PPO](sts2_rl/online_ppo.py) |
-| 仿真、采集与蒸馏 | [整局引擎](scripts/train_alphadefect_ppo.py)、[教师与公开输入检查](scripts/study_teacher_guidance.py)、[实体模型训练](scripts/study_entity_architecture.py)、[统一整局采集](scripts/collect_unified_whole_game.py)、[统一单模训练](scripts/train_unified_student.py) |
-| 本机策略与评测 | [统一首测](scripts/eval_unified_student.py)、[统一复验](scripts/confirm_unified_student.py)、[NoSL 审计](scripts/audit_unified_nosl.py)、[RQ2 搜索评测](scripts/eval_rq2_search.py)、[RQ2 NoSL 审计](scripts/audit_rq2_search_nosl.py)、[护栏回归](scripts/eval_stall_guard_regression.py)、[稳定贪心推理](scripts/stable_g2.py)、[三幕组合](scripts/eval_local_act1_boss.py) |
-| Steam 实机桥接 Mod | [使用指南](docs/live-mod.md)、[Sts2RlBridge](mod/Sts2RlBridge/ModEntry.cs)、[本地推理服务](scripts/serve_live_mod.py)、[一键安装脚本](scripts/install_live_mod.ps1) |
-| 维护与复现 | [运行时补丁](patches/)、[测试](tests/)、[接续说明](AGENTS.md) |
+| 问题定义、NoSL 信息边界与理论依据 | [研究纲要](docs/research-outline.md) |
+| 全局演进结论与 **62.5% → 80%+** 四阶路线图 | [阶段总结与实验路线](docs/experiment-roadmap.md) |
+| 全部复现命令与实验档案索引 | [本机实验索引](docs/local-experiments.md) · [权重清单与哈希](docs/entity-weights.md) |
+| 铁甲战士统一单模型与容量/A10 消融 | [`Unified-128x4` 报告](docs/local-unified-128x4.md) · [容量消融与 A10 摸底](docs/local-ablation-and-a10-probe.md) |
+| 铁甲战士 A10 跨进阶迁移与单轨迹 RL 对照 | [A10 跨进阶迁移与无教师 RL 报告](docs/local-a10-unified.md) |
+| RQ2 搜索与无教师公开价值网络 | [1-ply 战斗搜索报告](docs/local-rq2-search.md) · [公开价值网络与 MPC 报告](docs/local-value-mpc.md) |
+| 全角色无教师多模式 PPO | [跨角色纯无教师 RL 报告](docs/local-multichar-teacher-free.md) |
+| 环境搭建与实机部署 | [Windows/ROCm 环境](docs/local-a3-v115.md) · [Steam 实机 Mod 指南](docs/live-mod.md) |
+| 早期原型与历史记录 | [旧 README](docs/legacy-readme.md) · [Mod 构建](docs/build_mod.md) · [API 参考](docs/api_reference.md) |
 
-## 环境与早期路线
+---
 
-[AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public) 提供无界面整局环境与教师。[Spire Zero](https://github.com/shinnku-nikaidou/spire-zero) 已验证旁路查询和动作执行。基于冻结 `Unified-128x4` 同权重的[RQ2 严格 NoSL 有限在线战斗搜索先导验证](docs/local-rq2-search.md)已完成。
+## 🙏 致谢与边界说明
 
-旧 STS2MCP 原型保留在仓库，涉及带界面游戏、LLM、人类轨迹、行为克隆和 REINFORCE。维护时查阅[旧 README](docs/legacy-readme.md)、[Mod 构建](docs/build_mod.md)及 [API 参考](docs/api_reference.md)。
+- 感谢 [AlphaDefect](https://github.com/hmty-CHEN/AlphaDefect-Public) 开源了高质量的《杀戮尖塔 2》无头仿真环境 `Sts2Headless`、Format-28 观测协议、原地内存快照原语以及铁甲战士初期蒸馏参考教师；
+- 感谢 [Spire Zero](https://github.com/shinnku-nikaidou/spire-zero) 为早期 v0.114.0 旁路查询与协议核对提供参考；
+- 本项目的轻量等参实体策略网络、100% 无教师零特权公开价值网络、回合边界结算多步 PIMC-PUCT 树搜索、全角色无教师多模式 PPO 管线、Steam 实机 Mod 及全套严格 NoSL 实证审计体系均为独立设计与实现。

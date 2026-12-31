@@ -10,22 +10,23 @@ param(
     [switch]$Password,
     [string]$Server,
     [string]$RemoteUser,
-    [int]$Port = 22,
+    [int]$Port = 0,
+    [string]$IdentityFile,
     [string]$RemoteRepo = "~/Desktop/sts2-rl",
     [switch]$SkipUpload
 )
 $ErrorActionPreference = "Stop"
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$Target = (& (Join-Path $PSScriptRoot "resolve-entity-ssh.ps1") -Server $Server -RemoteUser $RemoteUser).Target
+$Conn = & (Join-Path $PSScriptRoot "resolve-entity-ssh.ps1") -Server $Server -RemoteUser $RemoteUser -Port $Port -IdentityFile $IdentityFile
+$Target = $Conn.Target
 
-$SshOpts = @("-p", "$Port", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=25", "-o", "ServerAliveCountMax=4")
-$ScpOpts = @("-P", "$Port", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15")
+$SshOpts = @("-p", "$($Conn.Port)", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=25", "-o", "ServerAliveCountMax=4")
+$ScpOpts = @("-P", "$($Conn.Port)", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15")
 if ($Password) {
     $Auth = @("-o", "BatchMode=no", "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=keyboard-interactive,password")
 } else {
-    $Key = Join-Path $env:USERPROFILE ".ssh\id_ed25519"
-    $Auth = @("-i", $Key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes")
+    $Auth = @("-i", $Conn.IdentityFile, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes")
 }
 $SshOpts += $Auth
 $ScpOpts += $Auth

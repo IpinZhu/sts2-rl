@@ -240,7 +240,7 @@ data/runs/         采集的对局 JSONL + summary（运行时生成）
 
 ## 记忆系统
 
-会话级记忆在 `%LOCALAPPDATA%\Claude-3p\local-agent-mode-sessions\<session>\memory\`，
+会话级记忆保存在本机 `%LOCALAPPDATA%\Claude-3p\local-agent-mode-sessions\<session>\memory\`，
 含 sts2_rl_project.md / sts2mcp_api.md / sts2_llm_provider_setup.md / windows_mount_null_bytes.md /
 rocm_windows_torch_install.md（ROCm Windows torch 安装全序列 + rocm_sdk sdist 坑）。
 这些跨会话自动加载，CLAUDE.md 是给项目目录的补充说明。

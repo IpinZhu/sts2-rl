@@ -4,23 +4,23 @@ param(
     [switch]$Password,
     [switch]$IncludeControls,
     [string]$Server,
-    [ValidateRange(1,65535)][int]$Port = 22,
-    [string]$IdentityFile = (Join-Path $HOME '.ssh/id_ed25519'),
+    [ValidateRange(0,65535)][int]$Port = 0,
+    [string]$IdentityFile,
     [string]$RemoteUser
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $base = 'data/runs/ppo-picker-6h-20261129'
 $local = Join-Path $repo $base
-$connection = & (Join-Path $PSScriptRoot 'resolve-entity-ssh.ps1') -Server $Server -RemoteUser $RemoteUser -Preview:$WhatIfPreference
+$connection = & (Join-Path $PSScriptRoot 'resolve-entity-ssh.ps1') -Server $Server -RemoteUser $RemoteUser -Port $Port -IdentityFile $IdentityFile -Preview:$WhatIfPreference
 $remote = "$($connection.Target):/home/$($connection.RemoteUser)/Desktop/sts2-rl/$base"
-$options = @('-P', "$Port", '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=15',
+$options = @('-P', "$($connection.Port)", '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=15',
              '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3')
 if ($Password) {
     $options += @('-o', 'BatchMode=no', '-o', 'PubkeyAuthentication=no',
                   '-o', 'PreferredAuthentications=keyboard-interactive,password')
 } else {
-    $options += @('-i', $IdentityFile, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes')
+    $options += @('-i', $connection.IdentityFile, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes')
 }
 
 # Exported policy files only. Keep the original v0.114.0 experiment layout.
