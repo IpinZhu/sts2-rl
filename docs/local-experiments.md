@@ -142,6 +142,18 @@
 | 512 种子跨角色盲测配对复验 + 64 局反序确定性核对 | `& .\.venv\Scripts\python.exe -X utf8 -u scripts/eval_char_policy.py --character DEFECT --treatment <best.pt> --out <dir>` |
 | 远程 Linux 服务器任意角色 Stage 1 / Stage 2 后台运行与状态查询 | `./scripts/run_server_char_tf_ppo.sh start REGENT 16` / `stage2 SILENT 16` / `status REGENT` |
 
+## 12. 铁甲战士 A10 扩容对照（`256×6`）与 RQ2 多步 PIMC-PUCT 树搜索
+
+- **扩容与方案 2 对照（2026-12-31 远程 4060 Ti 盲测完成）**：在同一 178 万 R2 语料上将等参网络扩至 `Unified-A0A10-256x6`（6,580,737 参数，SHA-256 `8e589623...`），1,024 种子盲测与 `R2 (128×4)` 统计打平（A10 `LZXE`：`53.67% → 54.45%`, `net=+8, p=0.701`；A0 `LZXC`：`95.80% → 95.21%`, `net=-6, p=0.567`；另 1,024 种子 `LZYE` A10 达 `55.76%`）；`DEFECT` A0 Stage 3 与铁甲战士 A10 方案 2（Shared-Critic 双 Boss 连打 PPO）均证实成熟主干在 `Shared Critic` + 大步长 `aKL` 漂移下会冲垮前两幕（`DEFECT` 保持 `S2v2` `30.08%`，铁甲战士保持 `55.76%`）。
+- **RQ2 Stage 2：严格 NoSL 多步 PIMC-PUCT 战斗树搜索（[`sts2_rl/puct_search.py`](../sts2_rl/puct_search.py)）**：固定冻结 `Unified-A0A10-R2-128x4.pt` 策略先验与 100% 无教师公开价值网络 `PublicValue-128x4.pt` 叶估值，在多个独立 `reseed(keep_top=True, rewards=True)` 确定化世界内基于多槽位内存快照（`snapshot=slot`）展开多步多回合 PUCT 树（支持纯 AlphaZero 叶估值与精确敌方回合结算混合推演），并经 CRN 配对保守统计门控改判。
+
+| 目的 | 命令 |
+|---|---|
+| 本机 `Unified-A0A10-256x6` 训练与 1,024 种子盲测 | `& .\.venv\Scripts\python.exe -X utf8 -u scripts/train_a10_unified_256x6.py` 与 `scripts/eval_a10_unified_256x6.py` |
+| RQ2 多步 PIMC-PUCT 三项严格 NoSL 零污染与反序确定性审计 | `& .\.venv\Scripts\python.exe -X utf8 -u scripts/audit_puct_search_nosl.py --device cuda --envs 4` |
+| 64 种子 A10 消融校准（5 套 PUCT 预设）与 512 种子 A10/A0 盲测 | `& .\.venv\Scripts\python.exe -X utf8 -u scripts/eval_puct_search.py --mode calib --preset boss3_turn --envs 16` |
+| 远程 Linux 服务器全自动审计 + 校准 + 冻结双盲测流水线 | `./scripts/run_server_puct_rq2.sh start 16` / `status` / `stop` |
+
 ## 如何核对结果
 
 - 输出保存在 `data/runs/`。每轮报告末尾列出对应目录。先看 `manifest.json` 的权重、运行时、代码和种子清单，再看 `progress.json` 和 `summary.json`。有些实验按分区分别记录。
