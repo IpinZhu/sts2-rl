@@ -37,6 +37,7 @@ from .combat_search import (
     _group_tactical_probs,
     _score_and_greedy,
     _softmax,
+    action_equiv_key,
     check_public_obs,
     derive_world_seeds,
     is_final_boss_fight,
@@ -97,6 +98,167 @@ class PuctConfig:
     auto_single_cap: int = 16
     max_searches_per_combat: int = 60
     seed_base: int = 20271231
+
+
+PUCT_PRESETS: dict[str, PuctConfig] = {
+    "boss3_pure": PuctConfig(
+        rooms=("boss",),
+        acts=(3,),
+        max_prob_threshold=0.90,
+        max_prob_gap=0.35,
+        value_risk_gate=False,
+        worlds=4,
+        sims_per_world=32,
+        max_depth=10,
+        c_puct=1.25,
+        fpu_reduction=0.08,
+        max_blend=0.35,
+        comb_blend=0.35,
+        leaf_rollout_steps=0,
+        min_gain=0.025,
+        z_gate=1.25,
+        strong_gain=0.075,
+    ),
+    "boss3_turn": PuctConfig(
+        rooms=("boss",),
+        acts=(3,),
+        max_prob_threshold=0.90,
+        max_prob_gap=0.35,
+        value_risk_gate=False,
+        worlds=4,
+        sims_per_world=20,
+        max_depth=8,
+        c_puct=1.25,
+        fpu_reduction=0.08,
+        max_blend=0.35,
+        comb_blend=0.35,
+        leaf_rollout_steps=16,
+        rollout_stop_next_turn=True,
+        rollout_extra_turns=1,
+        min_gain=0.025,
+        z_gate=1.25,
+        strong_gain=0.075,
+    ),
+    "boss3_deep": PuctConfig(
+        rooms=("boss",),
+        acts=(3,),
+        max_prob_threshold=0.92,
+        max_prob_gap=0.40,
+        value_risk_gate=False,
+        worlds=6,
+        sims_per_world=28,
+        max_depth=10,
+        c_puct=1.25,
+        fpu_reduction=0.08,
+        max_blend=0.35,
+        comb_blend=0.35,
+        leaf_rollout_steps=16,
+        rollout_stop_next_turn=True,
+        rollout_extra_turns=1,
+        min_gain=0.022,
+        z_gate=1.20,
+        strong_gain=0.070,
+    ),
+    "all_eb_pure": PuctConfig(
+        rooms=("elite", "boss"),
+        acts=(1, 2, 3),
+        max_prob_threshold=0.88,
+        max_prob_gap=0.30,
+        value_risk_gate=True,
+        risk_safe_comb_prob=0.985,
+        risk_safe_exit_hp=0.75,
+        worlds=4,
+        sims_per_world=24,
+        max_depth=8,
+        c_puct=1.25,
+        fpu_reduction=0.08,
+        max_blend=0.35,
+        comb_blend=0.35,
+        leaf_rollout_steps=0,
+        min_gain=0.025,
+        z_gate=1.25,
+        strong_gain=0.075,
+    ),
+    "all_eb_turn": PuctConfig(
+        rooms=("elite", "boss"),
+        acts=(1, 2, 3),
+        max_prob_threshold=0.88,
+        max_prob_gap=0.28,
+        value_risk_gate=True,
+        risk_safe_comb_prob=0.985,
+        risk_safe_exit_hp=0.75,
+        worlds=4,
+        sims_per_world=18,
+        max_depth=8,
+        c_puct=1.25,
+        fpu_reduction=0.08,
+        max_blend=0.35,
+        comb_blend=0.35,
+        leaf_rollout_steps=16,
+        rollout_stop_next_turn=True,
+        rollout_extra_turns=1,
+        min_gain=0.025,
+        z_gate=1.25,
+        strong_gain=0.075,
+    ),
+    # Stage 1 Flywheel Boss-only presets: drops Elites (which used 61.5% overrides for 0 net deaths on LPPE).
+    "all_boss_turn": PuctConfig(
+        rooms=("boss",),
+        acts=(1, 2, 3),
+        max_prob_threshold=0.90,
+        max_prob_gap=0.32,
+        value_risk_gate=True,
+        risk_safe_comb_prob=0.985,
+        risk_safe_exit_hp=0.75,
+        worlds=4,
+        sims_per_world=20,
+        max_depth=8,
+        c_puct=1.25,
+        fpu_reduction=0.08,
+        max_blend=0.35,
+        comb_blend=0.35,
+        leaf_rollout_steps=16,
+        rollout_stop_next_turn=True,
+        rollout_extra_turns=1,
+        min_gain=0.025,
+        z_gate=1.25,
+        strong_gain=0.075,
+    ),
+    "all_boss_deep": PuctConfig(
+        rooms=("boss",),
+        acts=(1, 2, 3),
+        max_prob_threshold=0.92,
+        max_prob_gap=0.38,
+        value_risk_gate=True,
+        risk_safe_comb_prob=0.985,
+        risk_safe_exit_hp=0.75,
+        worlds=6,
+        sims_per_world=24,
+        max_depth=10,
+        c_puct=1.25,
+        fpu_reduction=0.08,
+        max_blend=0.35,
+        comb_blend=0.35,
+        leaf_rollout_steps=16,
+        rollout_stop_next_turn=True,
+        rollout_extra_turns=1,
+        min_gain=0.022,
+        z_gate=1.20,
+        strong_gain=0.070,
+    ),
+}
+
+
+def map_actions_to_shortlist(obs, root_cands: list[int]) -> list[int]:
+    """Map every legal action index `0..num_actions-1` to its representative in `root_cands` (or -1)."""
+    n = int(obs.num_actions)
+    if obs is None or n <= 0:
+        return []
+    key_to_rep: dict[tuple, int] = {}
+    for rep in root_cands:
+        if 0 <= int(rep) < n:
+            key_to_rep[action_equiv_key(obs, int(rep))] = int(rep)
+    return [int(key_to_rep.get(action_equiv_key(obs, a), -1)) for a in range(n)]
 
 
 def combat_turn(obs) -> int:
@@ -498,12 +660,18 @@ def play_games_with_puct(
     tolerance: float = TOLERANCE,
     heartbeat_s: float = 0.0,
     heartbeat_tag: str = "",
+    record_trace: bool = False,
+    trace_normal_stride: int = 2,
 ) -> list[dict]:
     """Run full games with interleaved strictly-NoSL Multi-Step PIMC-PUCT search.
 
     Batches GPU `EntityStudent` and `EntityValueNet` calls across all active lanes per
     tick, maintains 100% batch-order invariance via episode-local seeds & boundary
     rescoring, and asserts bit-exact `obs_equal` upon `restore(0)` on every search.
+
+    When `record_trace=True`, additionally returns `policy_trace`, `value_trace`, and
+    `boss_outcomes` per episode for counterfactual-filtered reverse self-distillation
+    and PublicValue refitting with zero behavioral impact on action selection.
     """
     cfg = cfg or PuctConfig(enabled=False)
     if cfg.enabled and value_net is None:
@@ -557,7 +725,129 @@ def play_games_with_puct(
             combat_search_counts=Counter(),
             state="NORMAL",
             ctx=None,
+            policy_trace=[] if record_trace else None,
+            value_trace=[] if record_trace else None,
+            normal_pol_seen=0,
+            normal_val_seen=0,
+            active_combat_key=None,
+            active_combat_is_boss=False,
+            active_combat_act=0,
+            active_combat_val_indices=[],
+            boss_outcomes={},
         )
+
+    def _obs_room_code(obs) -> int:
+        if not obs.in_combat:
+            return 0
+        return int(round(float(obs.tok_feats[0, 14])))
+
+    def _record_value_frame(ep: dict, obs) -> None:
+        if not record_trace:
+            return
+        act0 = int(obs.act)
+        floor = int(obs.floor)
+        in_c = bool(obs.in_combat)
+        room = _obs_room_code(obs)
+        hp = int(obs.hp)
+        max_hp = max(1, int(obs.max_hp))
+        hp_frac = max(0.0, min(1.0, float(hp) / float(max_hp)))
+        bosses_left = int(obs.header[25]) if len(obs.header) > 25 else 0
+        bosses_won = int(obs.header[24]) if len(obs.header) > 24 else 0
+
+        # Detect combat exit (survived previous combat!).
+        prev_key = ep["active_combat_key"]
+        cur_key = (act0, floor, bosses_won, bosses_left) if in_c else None
+        if prev_key is not None and cur_key != prev_key:
+            for v_idx in ep["active_combat_val_indices"]:
+                ep["value_trace"][v_idx]["win_combat"] = 1.0
+                ep["value_trace"][v_idx]["exit_hp"] = hp_frac
+            if ep["active_combat_is_boss"]:
+                b_act = ep["active_combat_act"]
+                bo = ep["boss_outcomes"].setdefault(b_act, dict(entered=True, won=False, exit_hp=0.0, fights_won=0))
+                bo["fights_won"] += 1
+                # Act 1/2 boss has 1 fight; Act 3 A10 double boss is won only once bosses_left==0 or act advances.
+                if ((not in_c) and (b_act < 3 or bosses_left == 0)) or act0 != b_act - 1:
+                    bo["won"] = True
+                    bo["exit_hp"] = hp_frac
+            ep["active_combat_key"] = None
+            ep["active_combat_is_boss"] = False
+            ep["active_combat_val_indices"] = []
+
+        if in_c:
+            ep["active_combat_key"] = cur_key
+            ep["active_combat_is_boss"] = bool(room == 3)
+            ep["active_combat_act"] = act0 + 1
+            if room == 3:
+                ep["boss_outcomes"].setdefault(act0 + 1, dict(entered=True, won=False, exit_hp=0.0, fights_won=0))
+
+        # Keep 100% of strategy/elite/boss frames; stride normal combat frames.
+        keep = True
+        if in_c and room == 1 and trace_normal_stride > 1:
+            keep = (ep["normal_val_seen"] % trace_normal_stride) == 0
+            ep["normal_val_seen"] += 1
+        if keep:
+            v_idx = len(ep["value_trace"])
+            ep["value_trace"].append(
+                dict(
+                    state=state_only_from_obs(obs, allow_auto_steps=False),
+                    act0=act0,
+                    floor=floor,
+                    in_combat=in_c,
+                    room=room,
+                    win_combat=None,
+                    exit_hp=None,
+                )
+            )
+            if in_c:
+                ep["active_combat_val_indices"].append(v_idx)
+
+    def _record_policy_frame(
+        ep: dict,
+        obs,
+        row_logits: np.ndarray,
+        greedy_a: int,
+        chosen_a: int,
+        *,
+        searched: bool = False,
+        ctx: dict | None = None,
+    ) -> None:
+        if not record_trace:
+            return
+        n_act = int(obs.num_actions)
+        if n_act < 2:
+            return
+        in_c = bool(obs.in_combat)
+        room = _obs_room_code(obs)
+        if (not searched) and in_c and room == 1 and trace_normal_stride > 1:
+            take = (ep["normal_pol_seen"] % trace_normal_stride) == 0
+            ep["normal_pol_seen"] += 1
+            if not take:
+                return
+        probs = _softmax(np.asarray(row_logits[:n_act], dtype=np.float64)).astype(np.float32)
+        rec = dict(
+            pos=to_public_position(obs, allow_auto_steps=False),
+            policy_probs=probs,
+            act=int(obs.act) + 1,
+            floor=int(obs.floor),
+            in_combat=in_c,
+            room=room,
+            hp=int(obs.hp),
+            max_hp=max(1, int(obs.max_hp)),
+            bosses_left=int(obs.header[25]) if len(obs.header) > 25 else 0,
+            step_idx=int(ep["decisions"]),
+            greedy_action=int(greedy_a),
+            chosen_action=int(chosen_a),
+            searched=bool(searched),
+        )
+        if searched and ctx is not None:
+            rec["overridden"] = bool(ctx["choice_stat"].get("overridden", False))
+            rec["root_cands"] = [int(a) for a in ctx["root_cands"]]
+            rec["action_groups"] = map_actions_to_shortlist(obs, ctx["root_cands"])
+            rec["world_q"] = {int(a): [float(x) for x in vals] for a, vals in ctx["world_q"].items()}
+            rec["world_visits"] = {int(a): [int(x) for x in vals] for a, vals in ctx["world_visits"].items()}
+            rec["world_dead"] = {int(a): [bool(x) for x in vals] for a, vals in ctx["world_dead"].items()}
+            rec["choice_stat"] = dict(ctx["choice_stat"])
+        ep["policy_trace"].append(rec)
 
     lane_ep: list[dict] = []
     commands: dict[int, dict] = {}
@@ -570,9 +860,23 @@ def play_games_with_puct(
     def _finish_ep(lane_idx: int, status: str, reason: str | None) -> None:
         nonlocal next_seed_idx, done_count
         ep = lane_ep[lane_idx]
+        if record_trace and ep["active_combat_key"] is not None:
+            won_run = status == "won"
+            for v_idx in ep["active_combat_val_indices"]:
+                ep["value_trace"][v_idx]["win_combat"] = 1.0 if won_run else 0.0
+                if won_run:
+                    ep["value_trace"][v_idx]["exit_hp"] = 1.0
+            if won_run and ep["active_combat_is_boss"]:
+                b_act = ep["active_combat_act"]
+                bo = ep["boss_outcomes"].setdefault(b_act, dict(entered=True, won=False, exit_hp=0.0, fights_won=0))
+                bo["won"] = True
+                bo["fights_won"] += 1
+                bo["exit_hp"] = 1.0
+            ep["active_combat_key"] = None
+            ep["active_combat_val_indices"] = []
         tel = dict(ep["telemetry"])
         tel["overrides_by_room"] = dict(sorted(tel["overrides_by_room"].items()))
-        results[ep["seed_idx"]] = dict(
+        out_rec = dict(
             run=dict(
                 seed=ep["seed"],
                 outcome=status,
@@ -586,6 +890,11 @@ def play_games_with_puct(
             last_room=ep["last_room"],
             telemetry=tel,
         )
+        if record_trace:
+            out_rec["policy_trace"] = ep["policy_trace"]
+            out_rec["value_trace"] = ep["value_trace"]
+            out_rec["boss_outcomes"] = ep["boss_outcomes"]
+        results[ep["seed_idx"]] = out_rec
         done_count += 1
         if status == "engine_failed":
             pool.replace(lane_idx)
@@ -655,6 +964,7 @@ def play_games_with_puct(
             )
             ctx["chosen_action"] = chosen
             ctx["choice_stat"] = stat
+            ctx["search_completed"] = True
             ep["state"] = "WAIT_RESTORE"
             next_commands[lane_idx] = {"op": "restore", "slot": 0}
 
@@ -686,6 +996,7 @@ def play_games_with_puct(
                     _finish_ep(i, status, reason)
                     continue
                 check_public_obs(obs, allow_auto_steps=False)
+                _record_value_frame(ep, obs)
                 ep["last_room"] = int(round(float(obs.tok_feats[0, 14]))) if obs.in_combat else 0
                 if is_boss_combat(obs) and 0 <= int(obs.act) < 3:
                     ep["boss_entries"][int(obs.act)] = True
@@ -700,6 +1011,14 @@ def play_games_with_puct(
                 ctx = ep["ctx"]
                 if err is not None:
                     act = ctx["root_cands"][0]
+                    _record_policy_frame(
+                        ep,
+                        ctx["root_obs"],
+                        ctx["root_logits"],
+                        ctx["root_greedy"],
+                        act,
+                        searched=False,
+                    )
                     ep["state"] = "NORMAL"
                     ep["ctx"] = None
                     ep["tape"].append(act)
@@ -869,6 +1188,15 @@ def play_games_with_puct(
                     ep["telemetry"]["overrides"] += 1
                     ep["telemetry"]["overrides_by_room"][ctx["room_label"]] += 1
                 act = int(ctx["chosen_action"])
+                _record_policy_frame(
+                    ep,
+                    ctx["root_obs"],
+                    ctx["root_logits"],
+                    ctx["root_greedy"],
+                    act,
+                    searched=bool(ctx.get("search_completed", False)),
+                    ctx=ctx,
+                )
                 ep["state"] = "NORMAL"
                 ep["ctx"] = None
                 ep["tape"].append(act)
@@ -894,7 +1222,7 @@ def play_games_with_puct(
         n_exp_c = len(exp_combat)
 
         # 1. Process NORMAL lanes: check trigger (+ optional root value risk gate).
-        triggered_normal: list[tuple[int, object, list[int], dict[int, float], dict[int, float]]] = []
+        triggered_normal: list[tuple[int, object, list[int], dict[int, float], dict[int, float], np.ndarray, int]] = []
         for idx, (i, obs) in enumerate(need_policy_normal):
             ep = lane_ep[i]
             row_logits = all_pol_logits[idx, : obs.num_actions]
@@ -908,8 +1236,9 @@ def play_games_with_puct(
             trig, cands, norm_p, log_p = should_trigger_puct(obs, row_logits, greedy_a, cfg)
             c_key = (int(obs.act), int(obs.floor))
             if trig and ep["combat_search_counts"][c_key] < cfg.max_searches_per_combat:
-                triggered_normal.append((i, obs, cands, norm_p, log_p))
+                triggered_normal.append((i, obs, cands, norm_p, log_p, row_logits, greedy_a))
             else:
+                _record_policy_frame(ep, obs, row_logits, greedy_a, greedy_a, searched=False)
                 ep["tape"].append(greedy_a)
                 ep["decisions"] += 1
                 next_commands[i] = {"op": "step", "action": greedy_a}
@@ -918,7 +1247,7 @@ def play_games_with_puct(
         #    (triggered roots + exp_exit + exp_combat when pure_puct + rollout_value leaves)
         val_obs_list: list = []
         val_tags: list[tuple[str, int]] = []  # (tag, local_idx)
-        for k, (_, obs, _, _, _) in enumerate(triggered_normal):
+        for k, (_, obs, _, _, _, _, _) in enumerate(triggered_normal):
             val_obs_list.append(obs)
             val_tags.append(("root", k))
         for k, (_, obs) in enumerate(exp_exit):
@@ -939,7 +1268,7 @@ def play_games_with_puct(
                 val_lookup[key] = val_probs[row_idx]
 
         # 2a. Launch triggered searches (applying value_risk_gate if configured).
-        for k, (i, obs, cands, norm_p, log_p) in enumerate(triggered_normal):
+        for k, (i, obs, cands, norm_p, log_p, row_logits, greedy_a) in enumerate(triggered_normal):
             ep = lane_ep[i]
             v_row = val_lookup[("root", k)]
             rm = root_combat_meta(obs)
@@ -961,6 +1290,7 @@ def play_games_with_puct(
             ):
                 ep["telemetry"]["risk_skipped"] += 1
                 act = cands[0]
+                _record_policy_frame(ep, obs, row_logits, greedy_a, act, searched=False)
                 ep["tape"].append(act)
                 ep["decisions"] += 1
                 next_commands[i] = {"op": "step", "action": act}
@@ -972,6 +1302,7 @@ def play_games_with_puct(
             one_greedy = int(decide_band(one_logits[None, :], tolerance)[0][0])
             trig_1, cands, norm_p, log_p = should_trigger_puct(obs, one_logits, one_greedy, cfg)
             if not trig_1:
+                _record_policy_frame(ep, obs, one_logits, one_greedy, one_greedy, searched=False)
                 ep["tape"].append(one_greedy)
                 ep["decisions"] += 1
                 next_commands[i] = {"op": "step", "action": one_greedy}
@@ -988,6 +1319,8 @@ def play_games_with_puct(
             ep["ctx"] = dict(
                 t0=time.perf_counter(),
                 root_obs=obs,
+                root_logits=one_logits,
+                root_greedy=one_greedy,
                 root_meta=rm,
                 room_label=f"act{int(obs.act) + 1}_{room_kind_name(obs)}",
                 root_cands=cands,
@@ -1002,6 +1335,7 @@ def play_games_with_puct(
                 tree=None,
                 chosen_action=cands[0],
                 choice_stat=dict(overridden=False),
+                search_completed=False,
             )
             next_commands[i] = {"op": "snapshot", "slot": 0}
 
