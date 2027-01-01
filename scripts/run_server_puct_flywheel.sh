@@ -91,9 +91,14 @@ detect_default_envs() {
     fi
 }
 
-# Auto-enable invariant globalization in minimal Linux containers lacking libicu.
+# Auto-load local libicu (e.g. extracted without root into .local-lib/) before checking system libicu.
+if [ -d "$REPO_DIR/.local-lib" ]; then
+    export LD_LIBRARY_PATH="$REPO_DIR/.local-lib:${LD_LIBRARY_PATH:-}"
+fi
+
+# Auto-enable invariant globalization ONLY if neither .local-lib nor system has libicuuc.
 if [ -z "${DOTNET_SYSTEM_GLOBALIZATION_INVARIANT:-}" ]; then
-    if ! ldconfig -p 2>/dev/null | grep -qi "libicuuc"; then
+    if ! ls "$REPO_DIR/.local-lib"/libicuuc.so* >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -qi "libicuuc"; then
         export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
         export DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY=false
     fi
