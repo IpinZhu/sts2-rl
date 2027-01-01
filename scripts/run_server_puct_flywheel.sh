@@ -91,6 +91,14 @@ detect_default_envs() {
     fi
 }
 
+# Auto-enable invariant globalization in minimal Linux containers lacking libicu.
+if [ -z "${DOTNET_SYSTEM_GLOBALIZATION_INVARIANT:-}" ]; then
+    if ! ldconfig -p 2>/dev/null | grep -qi "libicuuc"; then
+        export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+        export DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY=false
+    fi
+fi
+
 CMD="${1:-status}"
 ENVS="${2:-$(detect_default_envs)}"
 
@@ -118,6 +126,7 @@ envcheck() {
     fi
     export ALPHADEFECT_DOTNET="$DOTNET_BIN"
     cd "$REPO_DIR"
+    ENGINE_DLL="$REPO_DIR/data/runs/local-runtime/upstream/game-v0.115.0/engine/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll"
     "$PYTHON_BIN" -X utf8 -c "
 import torch
 from pathlib import Path
@@ -132,8 +141,10 @@ print('  CUDA GPU   :', rt['gpu_info'])
 print('  Engine SHA :', rt['engine_sha256'][:16])
 print('  Policy SHA :', file_sha256(p_path)[:16], 'params=', sum(p.numel() for p in pol.parameters()))
 print('  Value  SHA :', file_sha256(v_path)[:16], 'params=', sum(p.numel() for p in val.parameters()))
-print('ENVCHECK PASS!')
 "
+    echo "  Engine test: running Sts2Headless selfcheck 1 (DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=${DOTNET_SYSTEM_GLOBALIZATION_INVARIANT:-0})..."
+    STS2_GAME_DIR="$REPO_DIR/data/runs/local-runtime/game-bin" "$DOTNET_BIN" "$ENGINE_DLL" selfcheck 1
+    echo "ENVCHECK PASS!"
 }
 
 run_pipeline_body() {

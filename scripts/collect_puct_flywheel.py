@@ -179,6 +179,10 @@ def run_gate(
             wall_puct_s = time.perf_counter() - t1
             rows = epuct.pair_batch(policy_runs, puct_runs, seeds)
             summary = epuct.summarize_puct(rows, wall_policy_s, wall_puct_s)
+            if int(summary["full"]["complete_pairs"]) == 0:
+                raise RuntimeError(
+                    f"Gate {pname} produced 0 complete pairs (all episodes failed; check Sts2Headless runtime/libicu)"
+                )
             summary["mode"] = "flywheel_gate"
             summary["round"] = int(cli.round)
             summary["preset"] = pname
@@ -368,7 +372,15 @@ def run_collect(
             if asc >= 10:
                 rows = epuct.pair_batch([strip_traces(x) for x in pol_eps], [strip_traces(x) for x in puct_eps], seeds)
                 paired_summary = epuct.summarize_puct(rows, t_pol, t_puct)
+                if int(paired_summary["full"]["complete_pairs"]) == 0:
+                    raise RuntimeError(
+                        f"Collect {pname} produced 0 complete pairs (all episodes failed; check Sts2Headless runtime/libicu)"
+                    )
                 epuct.write_csv(pdir / "paired.csv", rows)
+            elif len(all_pol_samples) == 0:
+                raise RuntimeError(
+                    f"Collect {pname} produced 0 A0 anchor samples (all episodes failed; check Sts2Headless runtime/libicu)"
+                )
 
             summary = dict(
                 schema="puct-flywheel-corpus-part-v1",
