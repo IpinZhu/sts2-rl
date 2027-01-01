@@ -56,6 +56,7 @@
 | 搜索方法 | 冻结策略底座 | 评测集（有效对） | 纯策略 → 加搜索 | 配对净增（`+/-`） | 精确 `p` | 墙钟倍率 | 反序复验 |
 |---|---|---:|---:|---:|---:|---:|---:|
 | **多步回合结算 PIMC-PUCT (`all_eb_turn`)** | **`R2 (1.53M)`** | **A10 `LPPE` (512)** | **`57.23% → 62.50%`** *(Boss3 `67.98% → 72.73%`)* | **`+27` (`+69/-42`, `+5.27 pp`)** | **`0.0132`** | `75.6×` | **`64/64`** |
+| **多步回合结算 PIMC-PUCT (`all_eb_turn`)** | **`R2 (1.53M)`** | **A0 `LPPC` (511)** | `95.50% → 96.09%` *(Boss3 `98.79% → 99.19%`)* | `+3` (`+13/-10`, `+0.59 pp`) | `0.678` | `118.8×` | **`64/64`** |
 | 1-ply 风险门控推演 (`scout_fast`) | `R2 (1.53M)` | A0 `LZS0` (510) | `95.10% → 97.06%` | **`+10` (`+15/-5`, `+1.96 pp`)** | **`0.0414`** | `25.8×` | `64/64` |
 | 1-ply 风险门控推演 (`scout_fast`) | `R2 (1.53M)` | A10 `LZS1` (510) | `57.45% → 58.24%` | `+4` (`+28/-24`, `+0.78 pp`) | `0.678` | `18.6×` | `64/64` |
 | 1-ply 局外价值前瞻 (`ooc_noshop`) | `R2 (1.53M)` | A0 `VMPC` (512) | `95.70% → 96.48%` | **`+4` (`+4/-0`, `+0.78 pp`)** | `0.125` | **`1.5×`** | `6/6` 审计 |
@@ -280,7 +281,7 @@ sts2-rl/
 | 全部复现命令与实验档案索引 | [本机实验索引](docs/local-experiments.md) · [权重清单与哈希](docs/entity-weights.md) |
 | 铁甲战士统一单模型与容量/A10 消融 | [`Unified-128x4` 报告](docs/local-unified-128x4.md) · [容量消融与 A10 摸底](docs/local-ablation-and-a10-probe.md) |
 | 铁甲战士 A10 跨进阶迁移与单轨迹 RL 对照 | [A10 跨进阶迁移与无教师 RL 报告](docs/local-a10-unified.md) |
-| RQ2 搜索与无教师公开价值网络 | [1-ply 战斗搜索报告](docs/local-rq2-search.md) · [公开价值网络与 MPC 报告](docs/local-value-mpc.md) |
+| RQ2 搜索与无教师公开价值网络 | [**多步 PIMC-PUCT 报告**](docs/local-puct-rq2.md) · [1-ply 战斗搜索报告](docs/local-rq2-search.md) · [公开价值网络与 MPC 报告](docs/local-value-mpc.md) |
 | 全角色无教师多模式 PPO | [跨角色纯无教师 RL 报告](docs/local-multichar-teacher-free.md) |
 | 环境搭建与实机部署 | [Windows/ROCm 环境](docs/local-a3-v115.md) · [Steam 实机 Mod 指南](docs/live-mod.md) |
 | 早期原型与历史记录 | [旧 README](docs/legacy-readme.md) · [Mod 构建](docs/build_mod.md) · [API 参考](docs/api_reference.md) |
