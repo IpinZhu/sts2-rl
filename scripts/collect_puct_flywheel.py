@@ -17,6 +17,7 @@ from __future__ import annotations
 from argparse import ArgumentParser
 from collections import Counter
 from dataclasses import asdict
+import gc
 from pathlib import Path
 import sys
 import time
@@ -255,17 +256,20 @@ def run_collect(
 
     if cli.smoke:
         part_specs = [
-            ("a10_part0", 10, ns["train_a10"][:4]),
-            ("a0_part0", 0, ns["anchor_a0"][:4]),
+            ("a10_part00", 10, ns["train_a10"][:4]),
+            ("a0_part00", 0, ns["anchor_a0"][:4]),
         ]
     else:
+        # 64-seed shards keep Python trace RAM <350 MB (OOM-proof on 16 GiB containers) and checkpoint every ~30m.
+        chunk = max(16, int(cli.chunk_size))
         tr = ns["train_a10"]
+        a0 = ns["anchor_a0"]
         part_specs = [
-            ("a10_part0", 10, tr[0:256]),
-            ("a10_part1", 10, tr[256:512]),
-            ("a10_part2", 10, tr[512:768]),
-            ("a10_part3", 10, tr[768:1024]),
-            ("a0_part0", 0, ns["anchor_a0"]),
+            (f"a10_part{idx:02d}", 10, tr[s0 : s0 + chunk])
+            for idx, s0 in enumerate(range(0, len(tr), chunk))
+        ] + [
+            (f"a0_part{idx:02d}", 0, a0[s0 : s0 + chunk])
+            for idx, s0 in enumerate(range(0, len(a0), chunk))
         ]
     if cli.parts:
         wanted = {x.strip() for x in cli.parts.split(",") if x.strip()}
@@ -304,6 +308,7 @@ def run_collect(
                     heartbeat_s=cli.heartbeat_s,
                     heartbeat_tag=f"{pname}-Policy",
                     record_trace=True,
+                    record_value_trace=False,
                     trace_normal_stride=2,
                 )
                 t_pol = time.perf_counter() - t0
@@ -318,6 +323,7 @@ def run_collect(
                     heartbeat_s=cli.heartbeat_s,
                     heartbeat_tag=f"{pname}-{preset_name}",
                     record_trace=True,
+                    record_value_trace=True,
                     trace_normal_stride=2,
                 )
                 t_puct = time.perf_counter() - t1
@@ -335,6 +341,7 @@ def run_collect(
                     heartbeat_s=cli.heartbeat_s,
                     heartbeat_tag=f"{pname}-A0Anchor",
                     record_trace=True,
+                    record_value_trace=True,
                     trace_normal_stride=2,
                 )
                 t_puct = time.perf_counter() - t1
@@ -363,10 +370,14 @@ def run_collect(
             pol_blob = pack_public_samples(runs_meta, all_pol_samples)
             validate_corpus_dict(pol_blob)
             save_pt(pol_shard_path, pol_blob)
+            n_pol_samples = len(all_pol_samples)
+            del pol_blob, all_pol_samples
 
             val_blob = pack_value_shard(runs_meta, all_val_entries)
             validate_value_shard(val_blob)
             save_pt(val_shard_path, val_blob)
+            n_val_samples = len(all_val_entries)
+            del val_blob, all_val_entries
 
             paired_summary = None
             if asc >= 10:
@@ -377,10 +388,13 @@ def run_collect(
                         f"Collect {pname} produced 0 complete pairs (all episodes failed; check Sts2Headless runtime/libicu)"
                     )
                 epuct.write_csv(pdir / "paired.csv", rows)
-            elif len(all_pol_samples) == 0:
+            elif n_pol_samples == 0:
                 raise RuntimeError(
                     f"Collect {pname} produced 0 A0 anchor samples (all episodes failed; check Sts2Headless runtime/libicu)"
                 )
+
+            del pol_eps, puct_eps
+            gc.collect()
 
             summary = dict(
                 schema="puct-flywheel-corpus-part-v1",
@@ -393,8 +407,8 @@ def run_collect(
                 value_sha256=value_sha,
                 policy_shard_sha256=file_sha256(pol_shard_path),
                 value_shard_sha256=file_sha256(val_shard_path),
-                policy_samples=len(all_pol_samples),
-                value_samples=len(all_val_entries),
+                policy_samples=n_pol_samples,
+                value_samples=n_val_samples,
                 stats=dict(sorted(agg_stats.items())),
                 wall_policy_s=round(t_pol, 2),
                 wall_puct_s=round(t_puct, 2),
@@ -413,14 +427,14 @@ def run_collect(
                     f"PUCT={f['treatment']}/{f['complete_pairs']} ({f['treatment_rate_pp']:.2f}%, Boss3={fb['PUCT_rate_pp']:.2f}%) | "
                     f"net={f['net']:+d} (+{f['gained']}/-{f['lost']}) | "
                     f"flip={agg_stats['stratum:a10_boss_flip']} conf={agg_stats['stratum:a10_boss_confirm']} "
-                    f"anch={agg_stats['stratum:a10_nonboss_anchor']} val={len(all_val_entries)} ({t_puct:.1f}s)",
+                    f"anch={agg_stats['stratum:a10_nonboss_anchor']} val={n_val_samples} ({t_puct:.1f}s)",
                     flush=True,
                 )
             else:
                 won_a0 = sum(1 for r in runs_meta if r["puct_outcome"] == "won")
                 print(
                     f"[COLLECT {pname}] A0 anchor won={won_a0}/{len(seeds)} | "
-                    f"a0_anchor={agg_stats['stratum:a0_anchor']} val={len(all_val_entries)} ({t_puct:.1f}s)",
+                    f"a0_anchor={agg_stats['stratum:a0_anchor']} val={n_val_samples} ({t_puct:.1f}s)",
                     flush=True,
                 )
 
@@ -435,6 +449,7 @@ def main() -> None:
     p.add_argument("--preset", default="", help="Override Boss preset for collect mode")
     p.add_argument("--gate-presets", default=",".join(GATE_PRESETS))
     p.add_argument("--parts", default="", help="Optional comma-separated part names to run")
+    p.add_argument("--chunk-size", type=int, default=64, help="Seeds per resumable corpus shard (default 64 for <=16 GiB RAM)")
     p.add_argument("--envs", type=int, default=16)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--heartbeat-s", type=float, default=60.0)

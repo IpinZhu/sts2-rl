@@ -661,6 +661,7 @@ def play_games_with_puct(
     heartbeat_s: float = 0.0,
     heartbeat_tag: str = "",
     record_trace: bool = False,
+    record_value_trace: bool = True,
     trace_normal_stride: int = 2,
 ) -> list[dict]:
     """Run full games with interleaved strictly-NoSL Multi-Step PIMC-PUCT search.
@@ -726,7 +727,7 @@ def play_games_with_puct(
             state="NORMAL",
             ctx=None,
             policy_trace=[] if record_trace else None,
-            value_trace=[] if record_trace else None,
+            value_trace=[] if (record_trace and record_value_trace) else None,
             normal_pol_seen=0,
             normal_val_seen=0,
             active_combat_key=None,
@@ -758,9 +759,10 @@ def play_games_with_puct(
         prev_key = ep["active_combat_key"]
         cur_key = (act0, floor, bosses_won, bosses_left) if in_c else None
         if prev_key is not None and cur_key != prev_key:
-            for v_idx in ep["active_combat_val_indices"]:
-                ep["value_trace"][v_idx]["win_combat"] = 1.0
-                ep["value_trace"][v_idx]["exit_hp"] = hp_frac
+            if record_value_trace:
+                for v_idx in ep["active_combat_val_indices"]:
+                    ep["value_trace"][v_idx]["win_combat"] = 1.0
+                    ep["value_trace"][v_idx]["exit_hp"] = hp_frac
             if ep["active_combat_is_boss"]:
                 b_act = ep["active_combat_act"]
                 bo = ep["boss_outcomes"].setdefault(b_act, dict(entered=True, won=False, exit_hp=0.0, fights_won=0))
@@ -780,6 +782,8 @@ def play_games_with_puct(
             if room == 3:
                 ep["boss_outcomes"].setdefault(act0 + 1, dict(entered=True, won=False, exit_hp=0.0, fights_won=0))
 
+        if not record_value_trace:
+            return
         # Keep 100% of strategy/elite/boss frames; stride normal combat frames.
         keep = True
         if in_c and room == 1 and trace_normal_stride > 1:
@@ -862,10 +866,11 @@ def play_games_with_puct(
         ep = lane_ep[lane_idx]
         if record_trace and ep["active_combat_key"] is not None:
             won_run = status == "won"
-            for v_idx in ep["active_combat_val_indices"]:
-                ep["value_trace"][v_idx]["win_combat"] = 1.0 if won_run else 0.0
-                if won_run:
-                    ep["value_trace"][v_idx]["exit_hp"] = 1.0
+            if record_value_trace:
+                for v_idx in ep["active_combat_val_indices"]:
+                    ep["value_trace"][v_idx]["win_combat"] = 1.0 if won_run else 0.0
+                    if won_run:
+                        ep["value_trace"][v_idx]["exit_hp"] = 1.0
             if won_run and ep["active_combat_is_boss"]:
                 b_act = ep["active_combat_act"]
                 bo = ep["boss_outcomes"].setdefault(b_act, dict(entered=True, won=False, exit_hp=0.0, fights_won=0))

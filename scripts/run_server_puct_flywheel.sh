@@ -78,16 +78,37 @@ VALUE_PT="$(resolve_ckpt "${VALUE_PT:-}" \
     "$REPO_DIR/data/models/release-v0.1.0/PublicValue-128x4.pt")"
 
 detect_default_envs() {
-    local cores
+    local cores mem_gib max_by_cpu max_by_ram
     cores="$(nproc 2>/dev/null || echo 16)"
     if [ "$cores" -ge 32 ]; then
-        echo 24
+        max_by_cpu=24
     elif [ "$cores" -ge 20 ]; then
-        echo 16
+        max_by_cpu=16
     elif [ "$cores" -ge 12 ]; then
-        echo 12
+        max_by_cpu=12
     else
-        echo 8
+        max_by_cpu=8
+    fi
+    # Respect container cgroup memory.max (each .NET Sts2Headless deep-PUCT worker uses ~0.6 GiB RSS).
+    mem_gib=32
+    if [ -r /sys/fs/cgroup/memory.max ]; then
+        local raw
+        raw="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)"
+        if [ "$raw" != "max" ] && [ "$raw" -gt 0 ] 2>/dev/null; then
+            mem_gib=$(( raw / 1073741824 ))
+        fi
+    fi
+    if [ "$mem_gib" -le 18 ]; then
+        max_by_ram=16
+    elif [ "$mem_gib" -le 26 ]; then
+        max_by_ram=20
+    else
+        max_by_ram=24
+    fi
+    if [ "$max_by_cpu" -lt "$max_by_ram" ]; then
+        echo "$max_by_cpu"
+    else
+        echo "$max_by_ram"
     fi
 }
 
@@ -179,11 +200,11 @@ run_pipeline_body() {
         --policy "$POLICY_PT" --value "$VALUE_PT" \
         --out-root "$run_root" --envs "$ENVS" --allow-rebuilt-engine $smoke_flag
 
-    echo "[Stage 1/4] Counterfactual Boss-PUCT Collection (1,024 A10 + 256 A0)..."
+    echo "[Stage 1/4] Counterfactual Boss-PUCT Collection (1,024 A10 + 256 A0 in 64-seed shards)..."
     "$PYTHON_BIN" -X utf8 -u scripts/collect_puct_flywheel.py \
         --mode collect --round "$ROUND" \
         --policy "$POLICY_PT" --value "$VALUE_PT" \
-        --out-root "$run_root" --envs "$ENVS" --allow-rebuilt-engine $smoke_flag
+        --out-root "$run_root" --chunk-size 64 --envs "$ENVS" --allow-rebuilt-engine $smoke_flag
 
     echo "[Stage 2A/4] Counterfactual-Filtered MPO Soft-Q Reverse Self-Distillation..."
     "$PYTHON_BIN" -X utf8 -u scripts/train_puct_self_distill.py \
@@ -237,7 +258,8 @@ corpus = root / 'corpus'
 if corpus.exists():
     parts = sorted(corpus.glob('*/summary.json'))
     if parts:
-        print('--- Stage 1: Counterfactual Corpus ---')
+        print(f'--- Stage 1: Counterfactual Corpus ({len(parts)}/20 shards complete) ---')
+        a10_c, a10_t, a10_n, tot_fl, tot_cf, tot_an = 0, 0, 0, 0, 0, 0
         for sp in parts:
             d = json.loads(sp.read_text(encoding='utf-8'))
             part = d['part']
@@ -245,8 +267,14 @@ if corpus.exists():
             fl = st.get('stratum:a10_boss_flip', 0)
             cf = st.get('stratum:a10_boss_confirm', 0)
             an = st.get('stratum:a10_nonboss_anchor', 0) + st.get('stratum:a0_anchor', 0)
+            tot_fl += fl
+            tot_cf += cf
+            tot_an += an
             pd = d.get('paired')
             if pd:
+                a10_c += pd['control']
+                a10_t += pd['treatment']
+                a10_n += pd['complete_pairs']
                 c_r = pd['control_rate_pp']
                 t_r = pd['treatment_rate_pp']
                 nt = pd['net']
@@ -254,6 +282,8 @@ if corpus.exists():
             else:
                 vn = d.get('value_samples', 0)
                 print(f'  {part:10s}: a0_anchor={an} val={vn}')
+        if a10_n > 0:
+            print(f'  A10 TOTAL : {a10_c}/{a10_n} ({100.0*a10_c/a10_n:.2f}%) -> {a10_t}/{a10_n} ({100.0*a10_t/a10_n:.2f}%) net={a10_t-a10_c:+d} | flip={tot_fl} conf={tot_cf} anch={tot_an}')
 
 ds = root / 'distill' / 'summary.json'
 if ds.exists():

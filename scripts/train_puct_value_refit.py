@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from argparse import ArgumentParser
 from collections import Counter
+import gc
 import math
 from pathlib import Path
 import shutil
@@ -202,27 +203,36 @@ def collect_selfplay_value_shard(
             return out_path
 
     t0 = time.perf_counter()
-    with SearchEnginePool(envs) as pool:
-        eps = play_games_with_puct(
-            pool,
-            seeds,
-            policy,
-            None,
-            ascension=ascension,
-            cfg=PuctConfig(enabled=False),
-            heartbeat_s=heartbeat_s,
-            heartbeat_tag=f"val-sp-a{ascension}",
-            record_trace=True,
-            trace_normal_stride=2,
-        )
     entries = []
     runs_meta = []
-    for ep in eps:
-        entries.extend(extract_value_entries_from_trace(ep, ascension=ascension, source_code=0))
-        runs_meta.append(ep["run"])
+    # Stream in 128-seed chunks to keep peak Python RAM tiny on 16 GiB containers.
+    with SearchEnginePool(envs) as pool:
+        for s0 in range(0, len(seeds), 128):
+            chunk_seeds = seeds[s0 : s0 + 128]
+            eps = play_games_with_puct(
+                pool,
+                chunk_seeds,
+                policy,
+                None,
+                ascension=ascension,
+                cfg=PuctConfig(enabled=False),
+                heartbeat_s=heartbeat_s,
+                heartbeat_tag=f"val-sp-a{ascension}",
+                record_trace=True,
+                record_value_trace=True,
+                trace_normal_stride=2,
+            )
+            for ep in eps:
+                entries.extend(extract_value_entries_from_trace(ep, ascension=ascension, source_code=0))
+                runs_meta.append(ep["run"])
+            del eps
+            gc.collect()
     blob = pack_value_shard(runs_meta, entries)
     validate_value_shard(blob)
     save_pt(out_path, blob)
+    n_entries = len(entries)
+    del blob, entries
+    gc.collect()
     won = sum(1 for r in runs_meta if r["outcome"] == "won")
     write_json(
         meta_path,
@@ -230,7 +240,7 @@ def collect_selfplay_value_shard(
             ascension=ascension,
             n_seeds=len(seeds),
             won=won,
-            samples=len(entries),
+            samples=n_entries,
             policy_sha256=policy_sha,
             shard_sha256=file_sha256(out_path),
             wall_s=round(time.perf_counter() - t0, 2),
@@ -238,7 +248,7 @@ def collect_selfplay_value_shard(
     )
     print(
         f"[val-refit] Collected self-play A{ascension}: won={won}/{len(seeds)} ({100.0 * won / max(1, len(seeds)):.2f}%) "
-        f"states={len(entries)} ({time.perf_counter() - t0:.1f}s)",
+        f"states={n_entries} ({time.perf_counter() - t0:.1f}s)",
         flush=True,
     )
     return out_path
