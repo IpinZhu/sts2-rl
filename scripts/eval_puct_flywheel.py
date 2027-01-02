@@ -56,8 +56,20 @@ def run_paired_block(
     heartbeat_s: float,
     tag: str,
     meta: dict,
+    force: bool = False,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
+    s_path = out_dir / "summary.json"
+    if s_path.exists() and not force:
+        prev = read_json(s_path)
+        if all(prev.get(k) == v for k, v in meta.items() if k.endswith("_sha256")):
+            f = prev["full"]
+            print(
+                f"[SKIP {tag}] Already complete: Ctrl={f['control']}/{f['complete_pairs']} ({f['control_rate_pp']:.2f}%) -> "
+                f"Trt={f['treatment']}/{f['complete_pairs']} ({f['treatment_rate_pp']:.2f}%) net={f['net']:+d}",
+                flush=True,
+            )
+            return prev
     n_seeds = len(seeds)
     total_steps = 2 * n_seeds + n_repeat
 
@@ -218,6 +230,7 @@ def main() -> None:
                     control_policy_sha256=ctrl_pol_sha,
                     treatment_policy_sha256=trt_pol_sha,
                 ),
+                force=cli.force,
             )
             run_paired_block(
                 eval_root / "pure-a0-512",
@@ -239,6 +252,7 @@ def main() -> None:
                     control_policy_sha256=ctrl_pol_sha,
                     treatment_policy_sha256=trt_pol_sha,
                 ),
+                force=cli.force,
             )
 
         if cli.mode in ("search", "both"):
@@ -275,6 +289,7 @@ def main() -> None:
                     treatment_policy_sha256=trt_pol_sha,
                     treatment_value_sha256=trt_val_sha,
                 ),
+                force=cli.force,
             )
 
 

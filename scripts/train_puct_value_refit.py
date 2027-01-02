@@ -185,8 +185,9 @@ def resolve_value_quota(corpus: vtrain.StratifiedValueCorpus, batch_size: int) -
     return scaled
 
 
-def collect_selfplay_value_shard(
-    out_path: Path,
+def collect_selfplay_value_shards(
+    val_dir: Path,
+    prefix: str,
     policy,
     seeds: list[str],
     ascension: int,
@@ -194,64 +195,83 @@ def collect_selfplay_value_shard(
     policy_sha: str,
     heartbeat_s: float,
     force: bool,
-) -> Path:
-    meta_path = out_path.with_suffix(".json")
-    if out_path.exists() and meta_path.exists() and not force:
-        prev = read_json(meta_path)
-        if prev.get("policy_sha256") == policy_sha and prev.get("shard_sha256") == file_sha256(out_path):
-            print(f"[val-refit] Reused cached self-play shard {out_path.name} ({prev['samples']} states)", flush=True)
-            return out_path
+    chunk_size: int = 128,
+) -> list[Path]:
+    """Collect self-play value shards in compact 128-seed float16 chunks (OOM-proof on 16 GiB)."""
+    shard_paths: list[Path] = []
+    todo: list[tuple[int, Path, Path, list[str]]] = []
+    for idx, s0 in enumerate(range(0, len(seeds), chunk_size)):
+        sp = val_dir / f"{prefix}_part{idx:02d}.pt"
+        mp = sp.with_suffix(".json")
+        sub = seeds[s0 : s0 + chunk_size]
+        shard_paths.append(sp)
+        if sp.exists() and mp.exists() and not force:
+            prev = read_json(mp)
+            if prev.get("policy_sha256") == policy_sha and prev.get("shard_sha256") == file_sha256(sp):
+                continue
+        todo.append((idx, sp, mp, sub))
 
-    t0 = time.perf_counter()
-    entries = []
-    runs_meta = []
-    # Stream in 128-seed chunks to keep peak Python RAM tiny on 16 GiB containers.
+    if not todo:
+        print(f"[val-refit] Reused all {len(shard_paths)} cached {prefix} shards.", flush=True)
+        return shard_paths
+
+    t_all = time.perf_counter()
+    tot_won, tot_n, tot_states = 0, 0, 0
     with SearchEnginePool(envs) as pool:
-        for s0 in range(0, len(seeds), 128):
-            chunk_seeds = seeds[s0 : s0 + 128]
+        for idx, sp, mp, sub in todo:
+            t0 = time.perf_counter()
             eps = play_games_with_puct(
                 pool,
-                chunk_seeds,
+                sub,
                 policy,
                 None,
                 ascension=ascension,
                 cfg=PuctConfig(enabled=False),
                 heartbeat_s=heartbeat_s,
-                heartbeat_tag=f"val-sp-a{ascension}",
+                heartbeat_tag=f"{prefix}-p{idx:02d}",
                 record_trace=True,
                 record_value_trace=True,
                 trace_normal_stride=2,
             )
+            entries = []
+            runs_meta = []
             for ep in eps:
                 entries.extend(extract_value_entries_from_trace(ep, ascension=ascension, source_code=0))
                 runs_meta.append(ep["run"])
             del eps
+            blob = pack_value_shard(runs_meta, entries)
+            validate_value_shard(blob)
+            save_pt(sp, blob)
+            n_entries = len(entries)
+            del blob, entries
             gc.collect()
-    blob = pack_value_shard(runs_meta, entries)
-    validate_value_shard(blob)
-    save_pt(out_path, blob)
-    n_entries = len(entries)
-    del blob, entries
-    gc.collect()
-    won = sum(1 for r in runs_meta if r["outcome"] == "won")
-    write_json(
-        meta_path,
-        dict(
-            ascension=ascension,
-            n_seeds=len(seeds),
-            won=won,
-            samples=n_entries,
-            policy_sha256=policy_sha,
-            shard_sha256=file_sha256(out_path),
-            wall_s=round(time.perf_counter() - t0, 2),
-        ),
-    )
+            won = sum(1 for r in runs_meta if r["outcome"] == "won")
+            tot_won += won
+            tot_n += len(sub)
+            tot_states += n_entries
+            write_json(
+                mp,
+                dict(
+                    ascension=ascension,
+                    n_seeds=len(sub),
+                    won=won,
+                    samples=n_entries,
+                    policy_sha256=policy_sha,
+                    shard_sha256=file_sha256(sp),
+                    wall_s=round(time.perf_counter() - t0, 2),
+                ),
+            )
+            print(
+                f"[val-refit] {sp.name}: won={won}/{len(sub)} ({100.0 * won / max(1, len(sub)):.2f}%) "
+                f"states={n_entries} ({time.perf_counter() - t0:.1f}s)",
+                flush=True,
+            )
     print(
-        f"[val-refit] Collected self-play A{ascension}: won={won}/{len(seeds)} ({100.0 * won / max(1, len(seeds)):.2f}%) "
-        f"states={n_entries} ({time.perf_counter() - t0:.1f}s)",
+        f"[val-refit] Collected {prefix}: won={tot_won}/{tot_n} ({100.0 * tot_won / max(1, tot_n):.2f}%) "
+        f"states={tot_states} ({time.perf_counter() - t_all:.1f}s)",
         flush=True,
     )
-    return out_path
+    return shard_paths
 
 
 def main() -> None:
@@ -288,6 +308,16 @@ def main() -> None:
     pol_sha = file_sha256(policy_path)
     init_val_sha = file_sha256(cli.init_value)
 
+    summary_path = val_dir / "summary.json"
+    if summary_path.exists() and out_model_path.exists() and not cli.force:
+        prev = read_json(summary_path)
+        if (
+            prev.get("init_value_sha256") == init_val_sha
+            and prev.get("out_value_sha256") == file_sha256(out_model_path)
+        ):
+            print(f"[val-refit] Already complete & SHA-verified (best_upd={prev['best_update']}), skipping.", flush=True)
+            return
+
     plan = dict(
         schema="puct-flywheel-value-refit-v1",
         round=int(cli.round),
@@ -302,11 +332,12 @@ def main() -> None:
             write_json(val_dir / "manifest.json", plan)
         else:
             bind_manifest(val_dir, plan)
-        # 1. Collect fast pure-greedy pi_{k+1} value shards for distribution coverage.
+        # 1. Collect fast pure-greedy pi_{k+1} value shards in compact 128-seed float16 chunks.
         sp_a10_seeds = ns["val_selfplay_a10"][: (8 if cli.smoke else len(ns["val_selfplay_a10"]))]
         sp_a0_seeds = ns["val_selfplay_a0"][: (4 if cli.smoke else len(ns["val_selfplay_a0"]))]
-        sp_a10_path = collect_selfplay_value_shard(
-            val_dir / "selfplay_a10.pt",
+        sp_a10_paths = collect_selfplay_value_shards(
+            val_dir,
+            "selfplay_a10",
             policy,
             sp_a10_seeds,
             10,
@@ -315,8 +346,9 @@ def main() -> None:
             cli.heartbeat_s,
             cli.force,
         )
-        sp_a0_path = collect_selfplay_value_shard(
-            val_dir / "selfplay_a0.pt",
+        sp_a0_paths = collect_selfplay_value_shards(
+            val_dir,
+            "selfplay_a0",
             policy,
             sp_a0_seeds,
             0,
@@ -328,7 +360,7 @@ def main() -> None:
 
         # 2. Split seeds strictly 90% train / 10% holdout across PUCT corpus shards + self-play shards.
         puct_val_shards = sorted((out_root / "corpus").glob("*/value_shard.pt"))
-        all_shards = [*puct_val_shards, sp_a10_path, sp_a0_path]
+        all_shards = [*puct_val_shards, *sp_a10_paths, *sp_a0_paths]
         all_seeds_ordered: list[str] = []
         seen_s: set[str] = set()
         for sp in all_shards:
@@ -337,6 +369,8 @@ def main() -> None:
                 if s not in seen_s:
                     seen_s.add(s)
                     all_seeds_ordered.append(s)
+            del blob
+        gc.collect()
 
         # Deterministic 10% holdout by index stride so both A10 and A0 & PUCT/selfplay are represented.
         valid_seeds = {s for idx, s in enumerate(all_seeds_ordered) if idx % 10 == 0}

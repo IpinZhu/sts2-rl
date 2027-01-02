@@ -261,6 +261,20 @@ def main() -> None:
     policy.to(device).train().requires_grad_(True)
     base_pol_sha = file_sha256(cli.policy)
 
+    summary_path = train_dir / "summary.json"
+    if summary_path.exists() and best_model_path.exists() and not cli.force:
+        prev = read_json(summary_path)
+        if (
+            prev.get("init_policy_sha256") == base_pol_sha
+            and prev.get("best_policy_sha256") == file_sha256(best_model_path)
+        ):
+            print(
+                f"[distill] Already complete & SHA-verified (best_upd={prev['best_update']}, "
+                f"A10={prev['best']['a10']['win_rate_pp']:.2f}%), skipping.",
+                flush=True,
+            )
+            return
+
     plan = dict(
         schema="puct-flywheel-self-distill-v1",
         round=int(cli.round),
