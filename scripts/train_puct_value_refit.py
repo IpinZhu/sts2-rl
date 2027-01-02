@@ -358,18 +358,21 @@ def main() -> None:
             cli.force,
         )
 
-        # 2. Split seeds strictly 90% train / 10% holdout across PUCT corpus shards + self-play shards.
+        # 2. Load each value shard ONCE into shared memory and split 90% train / 10% holdout by seed ID.
         puct_val_shards = sorted((out_root / "corpus").glob("*/value_shard.pt"))
         all_shards = [*puct_val_shards, *sp_a10_paths, *sp_a0_paths]
+        shared_shards = []
         all_seeds_ordered: list[str] = []
         seen_s: set[str] = set()
         for sp in all_shards:
             blob = torch.load(sp, map_location="cpu", weights_only=True)
-            for s in blob["seed_ids"]:
+            sh = validate_value_shard(blob)
+            del blob
+            shared_shards.append(sh)
+            for s in sh.seed_ids:
                 if s not in seen_s:
                     seen_s.add(s)
                     all_seeds_ordered.append(s)
-            del blob
         gc.collect()
 
         # Deterministic 10% holdout by index stride so both A10 and A0 & PUCT/selfplay are represented.
@@ -381,11 +384,23 @@ def main() -> None:
 
         train_corpus = vtrain.StratifiedValueCorpus()
         valid_corpus = vtrain.StratifiedValueCorpus()
+        train_corpus.shards = shared_shards
+        valid_corpus.shards = shared_shards
         tr_counts, va_counts = Counter(), Counter()
-        for sp in all_shards:
-            tag = f"{sp.parent.name}/{sp.name}"
-            tr_counts.update(train_corpus.add_shard(tag, sp, train_seeds))
-            va_counts.update(valid_corpus.add_shard(tag, sp, valid_seeds))
+        for shard_idx, sh in enumerate(shared_shards):
+            acts = sh.headers[:, 6].tolist()
+            ascs = sh.ascensions.tolist()
+            rms = sh.rooms.tolist()
+            for i, seed in enumerate(sh.seed_ids):
+                st = vtrain.classify_value_state(ascs[i], acts[i], rms[i])
+                if seed in train_seeds:
+                    train_corpus.strata.setdefault(st, []).append((shard_idx, i))
+                    train_corpus.seeds.add(seed)
+                    tr_counts[st] += 1
+                elif seed in valid_seeds:
+                    valid_corpus.strata.setdefault(st, []).append((shard_idx, i))
+                    valid_corpus.seeds.add(seed)
+                    va_counts[st] += 1
         quota = resolve_value_quota(train_corpus, cfg["batch_size"])
         print(f"[val-refit] train_counts={dict(tr_counts)} valid_counts={dict(va_counts)}", flush=True)
 
